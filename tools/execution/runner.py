@@ -54,7 +54,19 @@ def execute_code(
         if proc.returncode != 0:
             output += f"\n[Process exited with return code: {proc.returncode}]"
 
-        return output.strip() or "(Code executed successfully with no output)"
+        final_out = output.strip()
+        if not final_out:
+            return "(Code executed successfully with no output)"
+        max_chars = 16384
+        if len(final_out) > max_chars:
+            half = max_chars // 2
+            omitted = len(final_out) - max_chars
+            return (
+                f"{final_out[:half]}\n\n"
+                f"... [Output truncated: omitted {omitted} chars (total {len(final_out)} chars)] ...\n\n"
+                f"{final_out[-half:]}"
+            )
+        return final_out
     except subprocess.TimeoutExpired:
         return f"Error: Code execution timed out after {timeout} seconds."
     except Exception as e:

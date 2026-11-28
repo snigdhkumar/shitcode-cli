@@ -4,6 +4,7 @@ Provides direct image analysis capabilities returning standard MCP image content
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,13 @@ def resolve_media_path(path_str: str) -> Path:
     return p
 
 
+def _load_and_encode_image(target: Path, max_dimension: int) -> tuple[str, str, str]:
+    raw_bytes = target.read_bytes()
+    opt_bytes, opt_mime, note = optimize_image_for_vision(raw_bytes, max_dimension=max_dimension)
+    b64_data = base64.b64encode(opt_bytes).decode("ascii")
+    return b64_data, opt_mime, note
+
+
 @with_error_reporting("image_inspect")
 async def image_inspect(path: str, max_dimension: int = 1280) -> Any:
     """Inspect and visually analyze any local image file on the host machine.
@@ -32,9 +40,7 @@ async def image_inspect(path: str, max_dimension: int = 1280) -> Any:
         return f"Error: Image file not found at '{path}'."
 
     try:
-        raw_bytes = target.read_bytes()
-        opt_bytes, opt_mime, note = optimize_image_for_vision(raw_bytes, max_dimension=max_dimension)
-        b64_data = base64.b64encode(opt_bytes).decode("ascii")
+        b64_data, opt_mime, note = await asyncio.to_thread(_load_and_encode_image, target, max_dimension)
 
         return {
             "content": [

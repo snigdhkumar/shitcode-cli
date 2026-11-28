@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from core.reporter import with_error_reporting
-from tools.search.grep import IGNORED_DIRS, grep_search
+from tools.search.grep import IGNORED_DIRS
 
 
 @with_error_reporting("find_files")
@@ -86,30 +86,3 @@ def find_files(
         footer = f"\n\n[Note: Search halted early ({cutoff_reason}). Narrow path to see remaining files.]"
 
     return header + "\n".join(f"• {p}" for p in matched_paths) + footer
-
-
-# Backward-compatible search_files from SNITRIX
-@with_error_reporting("search_files")
-def search_files(
-    pattern: Optional[str] = None,
-    query: Optional[str] = None,
-    target: str = "content",
-    path: str = ".",
-    timeout: float = 20.0,
-    **kwargs,
-) -> str:
-    """Search for text patterns or filenames across the workspace (SNITRIX compatibility).
-
-    Args:
-        pattern: Pattern to search for (or query).
-        query: Alias for pattern.
-        target: 'content' (search file content), 'path' (search filenames/paths), or 'fuzzy'.
-        path: Root directory to search within.
-        timeout: Maximum seconds to search before returning partial results (default 20.0s).
-    """
-    search_term = pattern if pattern is not None else query
-    if not search_term:
-        return "Error: 'pattern' (or 'query') parameter is required for search_files."
-    if target in ("path", "filename", "file"):
-        return find_files(pattern=search_term, path=path, timeout=timeout)
-    return grep_search(query=search_term, path=path, timeout=timeout)

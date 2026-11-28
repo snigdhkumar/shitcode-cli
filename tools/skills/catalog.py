@@ -82,9 +82,13 @@ def skill_view(name: str) -> str:
     Args:
         name: Name of the skill to inspect and load into context.
     """
+    if not name or ".." in name or "/" in name or "\\" in name:
+        return f"Error: Invalid skill name '{name}'."
+
+    skills_root = SKILLS_DIR.resolve()
     # 1. Direct path check
     for skill_path in SKILLS_DIR.glob(f"**/{name}/SKILL.md"):
-        if skill_path.exists():
+        if skill_path.exists() and skill_path.resolve().is_relative_to(skills_root):
             return skill_path.read_text(encoding="utf-8", errors="replace")
 
     # 2. Check by frontmatter name

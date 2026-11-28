@@ -119,5 +119,17 @@ def dispatch_element_action(
             return {"ok": True, "success": True, "ref": ref, "action": "focus", "method": "physical_click", "message": f"Focused '{name}' ({role}) via click."}
         return {"ok": False, "success": False, "ref": ref, "error": f"Failed to focus '{name}' ({role})."}
 
+    # 7. Clear ladder
+    elif act == "clear":
+        if elem and perform_value(elem, ""):
+            return {"ok": True, "success": True, "ref": ref, "action": "clear", "method": "semantic_value", "message": f"Cleared '{name}' ({role}) via ValuePattern."}
+        if physical_click_fallback(entry):
+            time.sleep(0.04)
+            ctrl = InputController.get_instance()
+            ctrl.hotkey("ctrl", "a")
+            ctrl.key_press("backspace")
+            return {"ok": True, "success": True, "ref": ref, "action": "clear", "method": "physical_clear", "message": f"Cleared '{name}' ({role}) via Ctrl+A + Backspace."}
+        return {"ok": False, "success": False, "ref": ref, "error": f"Failed to clear '{name}' ({role})."}
+
     return {"ok": False, "success": False, "ref": ref, "error": f"Unsupported accessibility action '{action}'."}
 

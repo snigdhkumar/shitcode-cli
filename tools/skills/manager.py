@@ -33,7 +33,13 @@ def skill_manage(
     if not name:
         return "Error: 'name' is required for skill management actions (create, update, delete)."
 
-    target_dir = SKILLS_DIR / category / name
+    if any(seg in ("", ".", "..") or "/" in seg or "\\" in seg for seg in (category, name)):
+        return "Error: Invalid skill 'name' or 'category' (path traversal characters are not allowed)."
+
+    skills_root = SKILLS_DIR.resolve()
+    target_dir = (skills_root / category / name).resolve()
+    if not target_dir.is_relative_to(skills_root):
+        return "Error: Skill path escapes the skills directory."
     target_file = target_dir / "SKILL.md"
 
     if action == "create":

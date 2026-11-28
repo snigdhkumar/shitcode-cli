@@ -20,9 +20,9 @@ async def computer(
     return await execute_atomic_action(action=action, coordinate=coordinate, text=text, **kwargs)
 
 
-async def computer_actions(actions: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Execute compound sequence of computer actions with automatic post-execution visual telemetry."""
-    return await execute_batch_actions(actions)
+async def computer_actions(actions: List[Dict[str, Any]], take_screenshot: bool = True) -> Dict[str, Any]:
+    """Execute compound sequence of computer actions with optional post-execution screenshot."""
+    return await execute_batch_actions(actions, take_screenshot=take_screenshot)
 
 
 async def desktop_inspect(max_dimension: int = 1280, quality: int = 75) -> Any:

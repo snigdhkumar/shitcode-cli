@@ -121,6 +121,13 @@ def set_desktop_window_state(
 
     elif _IS_LINUX:
         try:
+            if act == "minimize" and (window_id or title):
+                if window_id:
+                    subprocess.check_call(["xdotool", "windowminimize", str(window_id)], stderr=subprocess.DEVNULL)
+                else:
+                    wid = subprocess.check_output(["xdotool", "search", "--name", str(title)], text=True).splitlines()[0].strip()
+                    subprocess.check_call(["xdotool", "windowminimize", wid], stderr=subprocess.DEVNULL)
+                return {"success": True, "ok": True, "action": act, "message": "Applied 'minimize' via xdotool."}
             flag_map = {"maximize": "-b,add,maximized_vert,maximized_horz", "restore": "-b,remove,maximized_vert,maximized_horz", "close": "-c"}
             if act in flag_map and (window_id or title):
                 cmd = ["wmctrl"] + (["-i", "-r", str(window_id)] if window_id else ["-r", str(title)]) + flag_map[act].split(",")

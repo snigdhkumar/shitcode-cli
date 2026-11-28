@@ -41,22 +41,6 @@ async def browser_open(
     return json.dumps(res, indent=2, ensure_ascii=False)
 
 
-@with_error_reporting("browser_click")
-async def browser_click(selector: str, text: Optional[str] = None) -> str:
-    """Click an element on the active web page by CSS selector or text."""
-    mgr = BrowserManager.get_instance()
-    res = await mgr.click(selector=selector, text=text)
-    return json.dumps(res, indent=2, ensure_ascii=False)
-
-
-@with_error_reporting("browser_type")
-async def browser_type(selector: str, text: str, press_enter: bool = False) -> str:
-    """Type text into an input field or form on the active web page."""
-    mgr = BrowserManager.get_instance()
-    res = await mgr.type_text(selector=selector, text=text, press_enter=press_enter)
-    return json.dumps(res, indent=2, ensure_ascii=False)
-
-
 @with_error_reporting("browser_extract")
 async def browser_extract(format: str = "markdown", selector: Optional[str] = None) -> str:
     """Extract clean, token-efficient Markdown, interactive element catalog, or text from the active web page."""
@@ -173,8 +157,6 @@ __all__ = [
     "has_gui_display",
     "safe_print",
     "browser_open",
-    "browser_click",
-    "browser_type",
     "browser_extract",
     "browser_screenshot",
     "browser_actions",

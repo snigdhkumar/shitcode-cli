@@ -101,29 +101,6 @@ def patch_file(
     return f"Successfully patched '{path}'.\n\n```diff\n{diff_text}\n```"
 
 
-# Alias for client backwards-compatibility
-@with_error_reporting("patch")
-def patch(
-    path: str,
-    old_string: Optional[str] = None,
-    new_string: Optional[str] = None,
-    old_str: Optional[str] = None,
-    new_str: Optional[str] = None,
-    old_text: Optional[str] = None,
-    new_text: Optional[str] = None,
-) -> str:
-    """Alias for patch_file."""
-    return patch_file(
-        path=path,
-        old_string=old_string,
-        new_string=new_string,
-        old_str=old_str,
-        new_str=new_str,
-        old_text=old_text,
-        new_text=new_text,
-    )
-
-
 @with_error_reporting("multi_patch_file")
 def multi_patch_file(
     path: str,

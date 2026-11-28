@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -83,7 +84,13 @@ async def video_inspect(
     res_str = "unknown resolution"
     total_sec = 0.0
     try:
-        probe = subprocess.run([ffmpeg_exe, "-i", str(target)], capture_output=True, text=True, timeout=10)
+        probe = await asyncio.to_thread(
+            subprocess.run,
+            [ffmpeg_exe, "-i", str(target)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
         output_txt = probe.stderr or probe.stdout or ""
         dur_match = re.search(r"Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)", output_txt)
         res_match = re.search(r"Video:.*,\s*(\d{3,5}x\d{3,5})", output_txt)
@@ -101,7 +108,7 @@ async def video_inspect(
     fps = max(0.05, min(float(fps), 5.0))
     start_sec = parse_timestamp(start_time)
 
-    session_id = f"video_{int(time.time())}_{os.getpid()}"
+    session_id = f"video_{int(time.time())}_{uuid.uuid4().hex[:8]}"
     out_dir = TEMP_DIR / session_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -189,18 +196,19 @@ async def video_inspect(
             {"type": "text", "text": intro_text}
         ]
 
-        for i, f_path in enumerate(frame_files):
-            try:
-                frame_bytes = f_path.read_bytes()
-                opt_frame, opt_mime, _ = optimize_image_for_vision(frame_bytes, max_dimension=960, quality=70)
-                b64_frame = base64.b64encode(opt_frame).decode("ascii")
-                content_list.append({
-                    "type": "image",
-                    "data": b64_frame,
-                    "mimeType": opt_mime,
-                })
-            except Exception:
-                pass
+        def _encode_frames(paths: List[Path]) -> List[Dict[str, Any]]:
+            encoded: List[Dict[str, Any]] = []
+            for f_path in paths:
+                try:
+                    frame_bytes = f_path.read_bytes()
+                    opt_frame, opt_mime, _ = optimize_image_for_vision(frame_bytes, max_dimension=960, quality=70)
+                    b64_frame = base64.b64encode(opt_frame).decode("ascii")
+                    encoded.append({"type": "image", "data": b64_frame, "mimeType": opt_mime})
+                except Exception:
+                    pass
+            return encoded
+
+        content_list.extend(await asyncio.to_thread(_encode_frames, frame_files))
 
         return {"content": content_list}
 

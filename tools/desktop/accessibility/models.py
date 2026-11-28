@@ -78,9 +78,11 @@ def format_element_node(
     value: str,
     bounds: List[int],
     actions: List[str],
+    enabled: bool = True,
+    checked: bool | None = None,
 ) -> Dict[str, Any]:
-    """Build standard structured node dictionary."""
-    node = {
+    """Build standard structured node dictionary (compact: omits default states)."""
+    node: Dict[str, Any] = {
         "ref": ref,
         "role": role,
         "name": name,
@@ -88,6 +90,10 @@ def format_element_node(
         "actions": actions,
     }
     if value:
-        node["value"] = value
+        node["value"] = value[:120]
+    if not enabled:
+        node["enabled"] = False
+    if checked is not None:
+        node["checked"] = checked
     return node
 

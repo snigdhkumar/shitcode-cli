@@ -28,7 +28,20 @@ class ScreenManager:
     _instance: Optional[ScreenManager] = None
 
     def __init__(self):
-        self._sct: Optional[Any] = None
+        self._last_display: Optional[Dict[str, int]] = None
+
+    def scale_to_screen(self, x: int | float, y: int | float) -> Tuple[int, int]:
+        """Map coordinates from the last downsampled screenshot space back to native screen pixels."""
+        d = self._last_display
+        if not d or d["scaled_w"] <= 0 or d["scaled_h"] <= 0:
+            return int(x), int(y)
+        if d["orig_w"] == d["scaled_w"] and d["orig_h"] == d["scaled_h"]:
+            return int(x) + d["left"], int(y) + d["top"]
+        if 0 <= x <= d["scaled_w"] and 0 <= y <= d["scaled_h"]:
+            sx = int(round(x * (d["orig_w"] / d["scaled_w"]))) + d["left"]
+            sy = int(round(y * (d["orig_h"] / d["scaled_h"]))) + d["top"]
+            return sx, sy
+        return int(x), int(y)
 
     @classmethod
     def get_instance(cls) -> ScreenManager:
@@ -36,16 +49,15 @@ class ScreenManager:
             cls._instance = ScreenManager()
         return cls._instance
 
-    def _get_sct(self) -> Any:
-        if self._sct is None:
-            if sys.platform != "win32" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-                raise RuntimeError("Screen capture requires an active graphical display (DISPLAY is not set).")
-            self._sct = mss.mss()
-        return self._sct
+    def _check_display(self) -> None:
+        if sys.platform != "win32" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            raise RuntimeError("Screen capture requires an active graphical display (DISPLAY is not set).")
 
     def get_monitors(self) -> List[Dict[str, Any]]:
         try:
-            return self._get_sct().monitors
+            self._check_display()
+            with mss.mss() as sct:
+                return list(sct.monitors)
         except Exception:
             return [{"left": 0, "top": 0, "width": 1920, "height": 1080}]
 
@@ -64,30 +76,26 @@ class ScreenManager:
         monitors = self.get_monitors()
         target_mon = monitors[monitor_idx] if (monitor_idx is not None and monitor_idx < len(monitors)) else self.get_primary_monitor()
 
-        raw_png_bytes = None
+        pil_img = None
         try:
-            sct = self._get_sct()
-            sct_img = sct.grab(target_mon)
-            raw_png_bytes = mss.tools.to_png(sct_img.rgb, sct_img.size)
+            self._check_display()
+            with mss.mss() as sct:
+                sct_img = sct.grab(target_mon)
+                pil_img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
         except Exception as e:
             logger.debug(f"mss grab fallback: {e}")
             try:
                 from PIL import ImageGrab
                 bbox = (target_mon["left"], target_mon["top"], target_mon["left"] + target_mon["width"], target_mon["top"] + target_mon["height"])
-                pil_img = ImageGrab.grab(bbox=bbox, all_screens=True)
-                buf = io.BytesIO()
-                pil_img.save(buf, format="PNG")
-                raw_png_bytes = buf.getvalue()
+                pil_img = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
             except Exception as grab_err:
                 logger.debug(f"PIL ImageGrab error: {grab_err}")
                 return {"success": False, "ok": False, "error": f"Screen grab failed: {e}; fallback: {grab_err}"}
 
-        if not raw_png_bytes:
-            return {"success": False, "ok": False, "error": "Screen grab produced zero bytes."}
+        if pil_img is None:
+            return {"success": False, "ok": False, "error": "Screen grab produced no image."}
 
         try:
-            # Optimize/resize image
-            pil_img = Image.open(io.BytesIO(raw_png_bytes))
             orig_w, orig_h = pil_img.size
             scale = min(1.0, max_dimension / max(orig_w, orig_h))
             if scale < 1.0:
@@ -96,6 +104,14 @@ class ScreenManager:
             out_buf = io.BytesIO()
             pil_img.save(out_buf, format="JPEG", quality=quality, optimize=True)
             b64_data = base64.b64encode(out_buf.getvalue()).decode("utf-8")
+            self._last_display = {
+                "left": int(target_mon.get("left", 0)),
+                "top": int(target_mon.get("top", 0)),
+                "orig_w": orig_w,
+                "orig_h": orig_h,
+                "scaled_w": pil_img.size[0],
+                "scaled_h": pil_img.size[1],
+            }
 
             return {
                 "success": True,

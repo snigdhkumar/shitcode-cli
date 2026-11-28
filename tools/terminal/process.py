@@ -50,8 +50,8 @@ def process_manage(
         signal: Signal/action for kill ('TERM', 'KILL').
         timeout: Optional wait timeout in seconds.
     """
-    with BG_LOCK:
-        if action == "list":
+    if action == "list":
+        with BG_LOCK:
             if not BG_PROCESSES:
                 return "No background processes currently registered."
             lines = ["Active & recent background processes:"]
@@ -62,53 +62,53 @@ def process_manage(
                 lines.append(f"• ID: {sid} | PID: {p.pid} | Status: {status} | Elapsed: {elapsed}s | Cmd: {info['command'][:60]}")
             return "\n".join(lines)
 
-        if not session_id:
-            return "Error: 'session_id' is required for action: " + action
+    if not session_id:
+        return "Error: 'session_id' is required for action: " + action
 
+    with BG_LOCK:
         info = BG_PROCESSES.get(session_id)
-        if not info:
-            return f"Error: Unknown session_id '{session_id}'."
+    if not info:
+        return f"Error: Unknown session_id '{session_id}'."
 
-        proc: subprocess.Popen = info["proc"]
+    proc: subprocess.Popen = info["proc"]
 
-        if action == "poll":
-            code = proc.poll()
-            if code is None:
-                elapsed = int(time.time() - info["start_time"])
-                return f"Process {session_id} (PID {proc.pid}) is RUNNING (elapsed: {elapsed}s)."
-            return f"Process {session_id} (PID {proc.pid}) FINISHED with exit code {code}."
+    if action == "poll":
+        code = proc.poll()
+        if code is None:
+            elapsed = int(time.time() - info["start_time"])
+            return f"Process {session_id} (PID {proc.pid}) is RUNNING (elapsed: {elapsed}s)."
+        return f"Process {session_id} (PID {proc.pid}) FINISHED with exit code {code}."
 
-        if action == "log":
-            log_path = Path(info["log_file"])
-            if not log_path.exists():
-                return "No log file found."
-            try:
-                content = log_path.read_text(encoding="utf-8", errors="replace")
-                lines = content.splitlines()
-                # Return last 100 lines
-                tail = lines[-100:]
-                return "\n".join(tail) or "(Log file is empty)"
-            except Exception as e:
-                return f"Error reading log: {e}"
+    if action == "log":
+        log_path = Path(info["log_file"])
+        if not log_path.exists():
+            return "No log file found."
+        try:
+            content = log_path.read_text(encoding="utf-8", errors="replace")
+            lines = content.splitlines()
+            tail = lines[-100:]
+            return "\n".join(tail) or "(Log file is empty)"
+        except Exception as e:
+            return f"Error reading log: {e}"
 
-        if action == "kill":
-            if proc.poll() is not None:
-                return f"Process {session_id} has already exited with code {proc.poll()}."
-            try:
-                proc.terminate()
-                time.sleep(0.5)
-                if proc.poll() is None:
-                    proc.kill()
-                return f"Process {session_id} (PID {proc.pid}) terminated."
-            except Exception as e:
-                return f"Error terminating process: {e}"
+    if action == "kill":
+        if proc.poll() is not None:
+            return f"Process {session_id} has already exited with code {proc.poll()}."
+        try:
+            proc.terminate()
+            time.sleep(0.5)
+            if proc.poll() is None:
+                proc.kill()
+            return f"Process {session_id} (PID {proc.pid}) terminated."
+        except Exception as e:
+            return f"Error terminating process: {e}"
 
-        if action == "wait":
-            wait_time = timeout or 30
-            try:
-                code = proc.wait(timeout=wait_time)
-                return f"Process {session_id} completed with exit code {code}."
-            except subprocess.TimeoutExpired:
-                return f"Process {session_id} is still running after {wait_time}s wait."
+    if action == "wait":
+        wait_time = timeout or 30
+        try:
+            code = proc.wait(timeout=wait_time)
+            return f"Process {session_id} completed with exit code {code}."
+        except subprocess.TimeoutExpired:
+            return f"Process {session_id} is still running after {wait_time}s wait."
 
-        return f"Unknown action: '{action}'. Available: list, poll, log, kill, wait."
+    return f"Unknown action: '{action}'. Available: list, poll, log, kill, wait."

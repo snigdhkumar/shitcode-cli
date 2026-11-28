@@ -13,43 +13,35 @@ from tools.desktop.input import InputController
 from tools.desktop.system.clipboard import copy_to_clipboard, read_from_clipboard
 from tools.desktop.vision.parser import parse_action_params
 from tools.desktop.vision.screen import ScreenManager
+from tools.desktop.window.enumeration import find_window_hwnd
 from tools.desktop.window.manager import focus_desktop_window, set_desktop_window_state
 
 logger = logging.getLogger("shitcode.tools.desktop.vision.executor")
 
 
-async def execute_atomic_action(
-    action: str,
-    coordinate: Optional[List[int | float]] = None,
-    text: Optional[str] = None,
-    **kwargs: Any,
-) -> Any:
-    """Execute single Anthropic Computer Use action."""
-    params = parse_action_params(action, coordinate, text, **kwargs)
-    act, coord, txt = params["action"], params["coordinate"], params["text"]
+def _execute_sync_action(act: str, coord: Any, txt: str, kwargs: Dict[str, Any]) -> Any:
+    """Run blocking desktop input, clipboard, screenshot, or window calls in a worker thread."""
     screen_mgr, ctrl = ScreenManager.get_instance(), InputController.get_instance()
-
+    if coord:
+        coord = screen_mgr.scale_to_screen(coord[0], coord[1])
     if act == "screenshot":
-        return await asyncio.to_thread(screen_mgr.capture_screenshot)
+        return screen_mgr.capture_screenshot()
     if act == "mouse_move" and coord:
         return {"success": True, "ok": True, "position": ctrl.mouse_move(coord[0], coord[1])}
     if act in ("left_click", "right_click", "middle_click"):
-        btn = act.replace("_click", "")
-        return {"success": True, "ok": True, "position": ctrl.click(coord[0] if coord else None, coord[1] if coord else None, button=btn)}
+        return {"success": True, "ok": True, "position": ctrl.click(coord[0] if coord else None, coord[1] if coord else None, button=act.replace("_click", ""))}
     if act == "double_click":
         return {"success": True, "ok": True, "position": ctrl.double_click(coord[0] if coord else None, coord[1] if coord else None)}
     if act == "triple_click":
         return {"success": True, "ok": True, "position": ctrl.triple_click(coord[0] if coord else None, coord[1] if coord else None)}
-    if act == "mouse_down":
-        pos = ctrl.mouse_down(coord[0] if coord else None, coord[1] if coord else None, button=kwargs.get("button", "left"))
-        return {"success": True, "ok": True, "position": pos}
-    if act == "mouse_up":
-        pos = ctrl.mouse_up(coord[0] if coord else None, coord[1] if coord else None, button=kwargs.get("button", "left"))
-        return {"success": True, "ok": True, "position": pos}
+    if act in ("mouse_down", "mouse_up"):
+        fn = ctrl.mouse_down if act == "mouse_down" else ctrl.mouse_up
+        return {"success": True, "ok": True, "position": fn(coord[0] if coord else None, coord[1] if coord else None, button=kwargs.get("button", "left"))}
     if act == "left_click_drag" and coord:
-        from_c = kwargs.get("from_coordinate") or kwargs.get("start_coordinate")
-        pos = ctrl.drag_to(coord[0], coord[1], from_x=from_c[0] if from_c else None, from_y=from_c[1] if from_c else None)
-        return {"success": True, "ok": True, "position": pos}
+        fc = kwargs.get("from_coordinate") or kwargs.get("start_coordinate")
+        if fc and len(fc) >= 2:
+            fc = screen_mgr.scale_to_screen(fc[0], fc[1])
+        return {"success": True, "ok": True, "position": ctrl.drag_to(coord[0], coord[1], from_x=fc[0] if fc else None, from_y=fc[1] if fc else None)}
     if act == "type":
         ctrl.type_text(txt)
         return {"success": True, "ok": True, "typed": txt}
@@ -60,20 +52,10 @@ async def execute_atomic_action(
         ctrl.key_press("enter")
         return {"success": True, "ok": True}
     if act == "scroll":
-        raw_scroll = (
-            kwargs.get("scroll")
-            or kwargs.get("clicks")
-            or kwargs.get("amount")
-            or kwargs.get("delta_y")
-            or kwargs.get("delta")
-        )
-        clicks = int(txt) if txt else int(raw_scroll if raw_scroll is not None else -3)
+        raw_s = kwargs.get("scroll") or kwargs.get("clicks") or kwargs.get("amount") or kwargs.get("delta_y") or kwargs.get("delta")
+        clicks = int(txt) if txt else int(raw_s if raw_s is not None else -3)
         ctrl.scroll(clicks)
         return {"success": True, "ok": True, "scroll": clicks}
-    if act == "wait":
-        ms = float(txt) if txt else float(kwargs.get("ms") or kwargs.get("duration") or 500.0)
-        await asyncio.sleep(ms / 1000.0)
-        return {"success": True, "ok": True, "waited_ms": ms}
     if act == "cursor_position":
         return {"success": True, "ok": True, "position": ctrl.get_cursor_position()}
     if act == "clipboard_write":
@@ -90,13 +72,36 @@ async def execute_atomic_action(
         res = focus_desktop_window(title=txt)
         return {"success": res.get("ok", True), "ok": res.get("ok", True), "focused": txt}
     if act == "window_state":
-        res = set_desktop_window_state(state=txt or "restore", title=kwargs.get("title") or "")
-        return {"success": res.get("ok", True), "ok": res.get("ok", True), "window_state": txt}
-
+        res = set_desktop_window_state(action=txt or "restore", title=kwargs.get("title") or "")
+        return {"success": res.get("ok", False), "ok": res.get("ok", False), "window_state": txt, **({"error": res["error"]} if "error" in res else {})}
     return {"success": False, "ok": False, "error": f"Unhandled action '{act}'."}
 
 
-async def execute_batch_actions(actions: List[Dict[str, Any]]) -> Dict[str, Any]:
+async def execute_atomic_action(
+    action: str,
+    coordinate: Optional[List[int | float]] = None,
+    text: Optional[str] = None,
+    **kwargs: Any,
+) -> Any:
+    """Execute single Anthropic Computer Use action without blocking the event loop."""
+    params = parse_action_params(action, coordinate, text, **kwargs)
+    act, coord, txt = params["action"], params["coordinate"], params["text"]
+    if act == "wait":
+        ms = float(txt) if txt else float(kwargs.get("ms") or kwargs.get("duration") or 500.0)
+        await asyncio.sleep(ms / 1000.0)
+        return {"success": True, "ok": True, "waited_ms": ms}
+    if act == "wait_for_window":
+        deadline = time.monotonic() + float(kwargs.get("ms") or kwargs.get("timeout") or 5000) / 1000.0
+        while time.monotonic() < deadline:
+            hwnd = await asyncio.to_thread(find_window_hwnd, app_name=txt)
+            if hwnd:
+                return {"success": True, "ok": True, "window_id": hwnd, "title": txt}
+            await asyncio.sleep(0.15)
+        return {"success": False, "ok": False, "error": f"Timed out waiting for window '{txt}'."}
+    return await asyncio.to_thread(_execute_sync_action, act, coord, txt, kwargs)
+
+
+async def execute_batch_actions(actions: List[Dict[str, Any]], take_screenshot: bool = True) -> Dict[str, Any]:
     """Execute compound sequence of atomic computer actions."""
     results = []
     for item in actions:
@@ -109,19 +114,35 @@ async def execute_batch_actions(actions: List[Dict[str, Any]]) -> Dict[str, Any]
         results.append(res)
         await asyncio.sleep(0.05)
 
-    screen_mgr = ScreenManager.get_instance()
-    shot = await asyncio.to_thread(screen_mgr.capture_screenshot)
+    failed = [
+        f"Step {i + 1}: {r.get('error', 'failed')}"
+        for i, r in enumerate(results)
+        if isinstance(r, dict) and not r.get("success", True)
+    ]
+    all_ok = len(failed) == 0
     out: Dict[str, Any] = {
-        "success": True,
-        "ok": True,
+        "success": all_ok,
+        "ok": all_ok,
         "completed_steps": len(results),
         "actions_executed": len(results),
         "step_reports": results,
-        "results": results,
-        "screenshot": shot,
     }
+    if failed:
+        out["errors"] = failed
+    if not take_screenshot:
+        return out
+
+    shot = await asyncio.to_thread(ScreenManager.get_instance().capture_screenshot)
     if isinstance(shot, dict) and "content" in shot:
-        out["content"] = shot["content"]
+        blocks = [dict(b) if isinstance(b, dict) else b for b in shot["content"]]
+        summary = f"Executed {len(results)} actions ({len(results) - len(failed)} succeeded, {len(failed)} failed)."
+        if failed:
+            summary += " Errors: " + "; ".join(failed)
+        if blocks and isinstance(blocks[0], dict) and blocks[0].get("type") == "text":
+            blocks[0]["text"] = f"{summary} {blocks[0].get('text', '')}".strip()
+        else:
+            blocks.insert(0, {"type": "text", "text": summary})
+        out["content"] = blocks
         if "display" in shot:
             out["display"] = shot["display"]
     return out

@@ -45,11 +45,19 @@ def read_file(path: str, offset: int = 1, limit: int = 200) -> str:
         output_lines.append(f"{i}: {line}")
 
     result = "\n".join(output_lines)
+    max_chars = 32768
+    truncated_chars = 0
+    if len(result) > max_chars:
+        truncated_chars = len(result) - max_chars
+        result = result[:max_chars]
+
     header = f"File: {path} (Showing lines {start_idx + 1}-{end_idx} of {total_lines})\n"
+    footer_parts = []
+    if truncated_chars:
+        footer_parts.append(f"... [Truncated {truncated_chars} chars at {max_chars}-char safety limit]")
     if end_idx < total_lines:
-        footer = f"\n... [{total_lines - end_idx} more lines remaining]"
-    else:
-        footer = ""
+        footer_parts.append(f"... [{total_lines - end_idx} more lines remaining]")
+    footer = ("\n" + "\n".join(footer_parts)) if footer_parts else ""
 
     return header + result + footer
 

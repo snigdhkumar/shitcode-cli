@@ -1,5 +1,5 @@
 """Smart Element Locator and Progressive Matching Heuristics for ShitCode Browser.
-Resolves targets by CSS/XPath, accessibility role, placeholder, label, visible text, and tag fallbacks.
+Resolves targets via CSS/XPath/role engines, combined ARIA role union, placeholder, label, and text.
 """
 
 from __future__ import annotations
@@ -8,9 +8,11 @@ import json
 import re
 from typing import Any, Dict
 
+_INTERACTIVE_ROLES = ("button", "link", "tab", "menuitem", "option", "combobox", "checkbox", "radio")
+
 
 async def smart_locate(page: Any, target: str) -> Any:
-    """Resolve an element on the page using progressive heuristics."""
+    """Resolve an element on the page with minimal Playwright round-trips."""
     target = target.strip()
 
     # 0. Handle pseudo-selectors like button:has-text("...") or :text("...") with resilient fallback
@@ -25,48 +27,43 @@ async def smart_locate(page: Any, target: str) -> Any:
 
         inner_text = text_match.group(2).strip()
         if inner_text:
-            for candidate in (
-                page.get_by_text(inner_text, exact=False).first,
-                page.get_by_role("option", name=inner_text, exact=False).first,
-                page.get_by_role("button", name=inner_text, exact=False).first,
-                page.locator(f":is(button, div, span, li, a, [role='option'], [role='button']):has-text({json.dumps(inner_text)})").first,
-            ):
-                try:
-                    if await candidate.count() > 0:
-                        return candidate
-                except Exception:
-                    pass
+            combined = (
+                page.get_by_role("option", name=inner_text, exact=False)
+                .or_(page.get_by_role("button", name=inner_text, exact=False))
+                .or_(page.get_by_text(inner_text, exact=False))
+                .first
+            )
+            try:
+                if await combined.count() > 0:
+                    return combined
+            except Exception:
+                pass
+            return page.locator(f":is(button, div, span, li, a, [role='option'], [role='button']):has-text({json.dumps(inner_text)})").first
 
-    # 1. Direct CSS / XPath / text engine selector
-    if target.startswith(("#", ".", "//", "xpath=", "css=", "[", "text=")):
+    # 1. Direct CSS / XPath / Playwright selector engines (including role=button[name="..."])
+    if target.startswith(("#", ".", "//", "xpath=", "css=", "[", "text=", "role=")):
         return page.locator(target).first
 
-    # 2. Try by Accessibility Role (including dropdown options, comboboxes, menuitems)
-    for role in ("button", "link", "tab", "menuitem", "option", "combobox", "checkbox", "radio"):
-        try:
-            loc = page.get_by_role(role, name=target, exact=False).first
-            if await loc.count() > 0:
-                return loc
-        except Exception:
-            pass
-
-    # 3. Try by Placeholder (for input fields)
+    # 2. Combined ARIA Role union (1 round-trip instead of 8 sequential checks)
     try:
-        loc = page.get_by_placeholder(target, exact=False).first
-        if await loc.count() > 0:
-            return loc
+        role_union = page.get_by_role(_INTERACTIVE_ROLES[0], name=target, exact=False)
+        for role in _INTERACTIVE_ROLES[1:]:
+            role_union = role_union.or_(page.get_by_role(role, name=target, exact=False))
+        role_first = role_union.first
+        if await role_first.count() > 0:
+            return role_first
     except Exception:
         pass
 
-    # 4. Try by Form Label (<label> or aria-label)
+    # 3. Combined Input Placeholder + Form Label union (1 round-trip instead of 2)
     try:
-        loc = page.get_by_label(target, exact=False).first
-        if await loc.count() > 0:
-            return loc
+        input_union = page.get_by_placeholder(target, exact=False).or_(page.get_by_label(target, exact=False)).first
+        if await input_union.count() > 0:
+            return input_union
     except Exception:
         pass
 
-    # 5. Try by Visible Text across any element
+    # 4. Visible Text across any element
     try:
         loc = page.get_by_text(target, exact=False).first
         if await loc.count() > 0:
@@ -74,7 +71,7 @@ async def smart_locate(page: Any, target: str) -> Any:
     except Exception:
         pass
 
-    # 6. Fallback: Interactive elements matching text
+    # 5. Fallback: Interactive elements matching text, then raw locator
     try:
         loc = page.locator(f":is(button, div, span, li, a, [role='option'], [role='button']):has-text({json.dumps(target)})").first
         if await loc.count() > 0:
@@ -82,7 +79,6 @@ async def smart_locate(page: Any, target: str) -> Any:
     except Exception:
         pass
 
-    # Final Fallback: standard locator
     return page.locator(target).first
 
 

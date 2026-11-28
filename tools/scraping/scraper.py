@@ -4,6 +4,7 @@ Extracts clean, readable markdown or text from web URLs using httpx and Beautifu
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import List, Optional, Union
 
@@ -73,7 +74,7 @@ def _html_to_markdown(html_content: str, char_limit: int = 50000) -> str:
 async def web_extract(
     urls: Optional[Union[str, List[str]]] = None,
     format: str = "markdown",
-    char_limit: int = 50000,
+    char_limit: int = 25000,
     url: Optional[str] = None,
 ) -> str:
     """Extract clean text or markdown content from one or more web URLs.
@@ -81,7 +82,7 @@ async def web_extract(
     Args:
         urls: A URL string or list of URLs to fetch and extract content from.
         format: Extraction format: 'markdown' or 'text' (default 'markdown').
-        char_limit: Maximum characters to extract per URL (default 50000).
+        char_limit: Maximum total characters across all fetched URLs (default 25000).
         url: Alias for a single URL string.
     """
     raw_target = urls if urls is not None else url
@@ -89,27 +90,28 @@ async def web_extract(
         return "Error: URL parameter ('url' or 'urls') is required."
 
     target_urls: List[str] = [raw_target] if isinstance(raw_target, str) else list(raw_target)
+    total_budget = max(1000, min(int(char_limit), 50000))
+    per_url_limit = max(1000, total_budget // max(1, len(target_urls)))
 
-    results = []
+    async def _fetch_one(client: httpx.AsyncClient, u: str) -> str:
+        url_str = str(u).strip()
+        if not url_str.startswith(("http://", "https://")):
+            return f"### URL: {url_str}\nError: URL must begin with http:// or https://"
+        try:
+            resp = await client.get(url_str)
+            resp.raise_for_status()
+            md = await asyncio.to_thread(_html_to_markdown, resp.text, per_url_limit)
+            return f"### URL: {url_str} (Status: {resp.status_code})\n\n{md}"
+        except httpx.HTTPStatusError as e:
+            return f"### URL: {url_str}\nHTTP error {e.response.status_code}: {e.response.reason_phrase}"
+        except Exception as e:
+            return f"### URL: {url_str}\nFailed to fetch content: {e}"
+
     async with httpx.AsyncClient(
         headers={"User-Agent": USER_AGENT},
         timeout=30.0,
         follow_redirects=True,
     ) as client:
-        for u in target_urls:
-            url_str = str(u).strip()
-            if not url_str.startswith(("http://", "https://")):
-                results.append(f"### URL: {url_str}\nError: URL must begin with http:// or https://")
-                continue
-
-            try:
-                resp = await client.get(url_str)
-                resp.raise_for_status()
-                md = _html_to_markdown(resp.text, char_limit=char_limit)
-                results.append(f"### URL: {url_str} (Status: {resp.status_code})\n\n{md}")
-            except httpx.HTTPStatusError as e:
-                results.append(f"### URL: {url_str}\nHTTP error {e.response.status_code}: {e.response.reason_phrase}")
-            except Exception as e:
-                results.append(f"### URL: {url_str}\nFailed to fetch content: {e}")
+        results = list(await asyncio.gather(*(_fetch_one(client, u) for u in target_urls)))
 
     return "\n\n---\n\n".join(results)

@@ -20,19 +20,26 @@ def copy_to_clipboard(text: str) -> Dict[str, Any]:
 
     if sys.platform == "win32":
         for _ in range(5):
+            opened = False
             try:
                 import win32clipboard
                 import win32con
 
                 win32clipboard.OpenClipboard()
+                opened = True
                 win32clipboard.EmptyClipboard()
                 win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, text)
-                win32clipboard.CloseClipboard()
                 copied = True
                 break
             except Exception as e:
                 last_err = e
                 time.sleep(0.03)
+            finally:
+                if opened:
+                    try:
+                        win32clipboard.CloseClipboard()
+                    except Exception:
+                        pass
 
     if not copied:
         try:
@@ -68,21 +75,28 @@ def read_from_clipboard() -> Dict[str, Any]:
 
     if sys.platform == "win32":
         for _ in range(5):
+            opened = False
             try:
                 import win32clipboard
                 import win32con
 
                 win32clipboard.OpenClipboard()
+                opened = True
                 if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
                     data = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
                     if data is not None:
                         content = data
-                win32clipboard.CloseClipboard()
                 if content is not None:
                     break
             except Exception as e:
                 last_err = e
                 time.sleep(0.03)
+            finally:
+                if opened:
+                    try:
+                        win32clipboard.CloseClipboard()
+                    except Exception:
+                        pass
 
     if content is None:
         try:
@@ -124,11 +138,12 @@ def paste_text_via_clipboard(text: str) -> Dict[str, Any]:
 
 
 async def clipboard_write(text: str = "", content: str = "") -> Dict[str, Any]:
-    """Write text to system clipboard (supports both 'text' and 'content' args)."""
-    payload = text if text else content
-    return copy_to_clipboard(payload)
+    """Write text to system clipboard without blocking the event loop."""
+    import asyncio
+    return await asyncio.to_thread(copy_to_clipboard, text if text else content)
 
 
 async def clipboard_read() -> Dict[str, Any]:
-    """Read text from system clipboard."""
-    return read_from_clipboard()
+    """Read text from system clipboard without blocking the event loop."""
+    import asyncio
+    return await asyncio.to_thread(read_from_clipboard)

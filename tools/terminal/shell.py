@@ -10,6 +10,7 @@ import platform
 import subprocess
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -91,9 +92,10 @@ def terminal(
         if not os.path.isdir(effective_workdir):
             effective_workdir = os.getcwd()
 
-    # Track directory changes (cd) explicitly
+    # Track directory changes (cd) explicitly only for standalone cd commands (not chained with &&, ;, |, etc.)
     trimmed = command.strip()
-    if trimmed.startswith("cd ") or trimmed == "cd":
+    has_shell_ops = any(op in trimmed for op in ("&&", "||", ";", "|", "\n"))
+    if not has_shell_ops and (trimmed.startswith("cd ") or trimmed == "cd"):
         parts = trimmed.split(maxsplit=1)
         if len(parts) == 1 or parts[1].strip() in ("~", ""):
             target_dir = os.path.expanduser("~")
@@ -114,8 +116,9 @@ def terminal(
 
     # Background execution branch
     if background:
-        session_id = f"proc_{int(time.time())}_{os.getpid()}"
+        session_id = f"proc_{int(time.time())}_{uuid.uuid4().hex[:8]}"
         log_file = LOGS_DIR / f"{session_id}.log"
+        out_handle = None
         try:
             out_handle = open(log_file, "w", encoding="utf-8")
             proc = subprocess.Popen(
@@ -135,6 +138,12 @@ def terminal(
             )
         except Exception as e:
             return f"Error starting background process: {e}"
+        finally:
+            if out_handle is not None:
+                try:
+                    out_handle.close()
+                except Exception:
+                    pass
 
     # Foreground synchronous execution
     try:
@@ -158,7 +167,19 @@ def terminal(
         if proc.returncode != 0:
             output += f"\n[Process exited with return code: {proc.returncode}]"
 
-        return output.strip() or "(Command completed with no output)"
+        final_out = output.strip()
+        if not final_out:
+            return "(Command completed with no output)"
+        max_chars = 16384
+        if len(final_out) > max_chars:
+            half = max_chars // 2
+            omitted = len(final_out) - max_chars
+            return (
+                f"{final_out[:half]}\n\n"
+                f"... [Output truncated: omitted {omitted} chars (total {len(final_out)} chars)] ...\n\n"
+                f"{final_out[-half:]}"
+            )
+        return final_out
 
     except subprocess.TimeoutExpired:
         return f"Error: Command timed out after {timeout} seconds."

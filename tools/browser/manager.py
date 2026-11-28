@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -86,6 +87,9 @@ class BrowserManager:
         self._was_installed_on_demand: bool = False
         self._console_logs: deque = deque(maxlen=200)
         self._network_requests: deque = deque(maxlen=200)
+        self._dialogs: deque = deque(maxlen=20)
+        self._next_dialog_action: Dict[str, Any] = {"accept": True, "prompt_text": None}
+        self._bg_tasks: set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
 
     @classmethod
@@ -169,13 +173,12 @@ class BrowserManager:
                         start = r.get("_start_time")
                         if start:
                             r["duration_ms"] = int((time.time() - start) * 1000)
-                        ct = (resp.headers.get("content-type") or "").lower() if hasattr(resp, "headers") else ""
                         rtype = r.get("resource_type") or ""
-                        if rtype in ("xhr", "fetch") or any(t in ct for t in ("json", "text", "javascript", "xml")):
+                        if rtype in ("xhr", "fetch"):
                             try:
                                 body_text = await resp.text()
-                                if len(body_text) > 32768:
-                                    r["body_preview"] = body_text[:32768] + "... [truncated]"
+                                if len(body_text) > 8192:
+                                    r["body_preview"] = body_text[:8192] + "... [truncated]"
                                 else:
                                     r["body"] = body_text
                             except Exception:
@@ -198,12 +201,47 @@ class BrowserManager:
             except Exception:
                 pass
 
+        async def on_dialog(dialog: Any):
+            try:
+                cfg = self._next_dialog_action
+                accept = bool(cfg.get("accept", True))
+                prompt_text = cfg.get("prompt_text")
+                self._dialogs.append({
+                    "timestamp": round(time.time(), 3),
+                    "type": getattr(dialog, "type", "alert"),
+                    "message": getattr(dialog, "message", ""),
+                    "handled": "accept" if accept else "dismiss",
+                })
+                if accept:
+                    if prompt_text is not None:
+                        await dialog.accept(str(prompt_text))
+                    else:
+                        await dialog.accept()
+                else:
+                    await dialog.dismiss()
+            except Exception:
+                try:
+                    await dialog.dismiss()
+                except Exception:
+                    pass
+
+        def _schedule_dialog(dialog: Any):
+            task = asyncio.create_task(on_dialog(dialog))
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+
+        def _schedule_response(resp: Any):
+            task = asyncio.create_task(on_response(resp))
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+
         try:
             page.on("console", on_console)
             page.on("pageerror", on_page_error)
             page.on("request", on_request)
-            page.on("response", lambda resp: asyncio.create_task(on_response(resp)))
+            page.on("response", _schedule_response)
             page.on("requestfailed", on_request_failed)
+            page.on("dialog", _schedule_dialog)
         except Exception as attach_err:
             logger.debug(f"Telemetry listener attach notice: {attach_err}")
 
@@ -249,7 +287,7 @@ class BrowserManager:
     async def _launch_browser(self, headless_preference: Optional[bool] = None) -> Tuple[Any, bool]:
         """Launch Chromium browser context using 3-tier resilient fallback."""
         gui_available = has_gui_display()
-        try_headed_first = gui_available
+        try_headed_first = gui_available and (headless_preference is not True)
         last_error: Optional[Exception] = None
 
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -437,17 +475,14 @@ class BrowserManager:
         except Exception as nav_err:
             mode_str = "headless (VPS/Background)" if self._is_headless else "headed (Visible Desktop Window)"
             res = {
-                "success": True,
+                "success": False,
                 "url": url,
-                "title": "Loaded",
                 "mode": mode_str,
                 "profile": "persistent (.browser_profile)",
-                "warning": f"Opened with navigation notice: {nav_err}",
-                "message": f"Browser opened to '{url}' (Notice: {nav_err})",
+                "error": f"Failed to navigate to '{url}': {nav_err}",
             }
             if self._was_installed_on_demand:
                 res["installed_on_demand"] = True
-                res["message"] = f"[Notice: Chromium browser was downloaded on demand for first-time use] {res['message']}"
                 self._was_installed_on_demand = False
             return res
 
@@ -523,6 +558,18 @@ class BrowserManager:
             try:
                 title = await self._page.title()
                 current_url = self._page.url
+
+                if format == "aria":
+                    loc = (await smart_locate(self._page, selector)) if selector else self._page.locator("body")
+                    aria_yaml = await loc.aria_snapshot()
+                    header = f"# {title}\n**URL:** {current_url}\n**Format:** aria_snapshot\n\n---\n\n"
+                    return {
+                        "success": True,
+                        "url": current_url,
+                        "title": title,
+                        "format": "aria",
+                        "content": header + (aria_yaml or "(empty accessibility tree)")[:15000],
+                    }
 
                 if format == "interactive":
                     interactive_script = """
@@ -622,7 +669,7 @@ class BrowserManager:
             screenshots_dir = ROOT_DIR / "screenshots"
             screenshots_dir.mkdir(parents=True, exist_ok=True)
             ext = "jpg" if format.lower() in ("jpeg", "jpg") else "png"
-            filename = f"screenshot_{int(time.time())}.{ext}"
+            filename = f"screenshot_{int(time.time())}_{uuid.uuid4().hex[:8]}.{ext}"
             filepath = screenshots_dir / filename
 
             shot_opts: Dict[str, Any] = {"full_page": full_page}
@@ -654,7 +701,6 @@ class BrowserManager:
                 "path": str(filepath),
                 "size_bytes": len(img_bytes),
                 "url": page_url,
-                "b64_data": b64_data,
                 "mime_type": opt_mime,
                 "message": f"Screenshot saved to {filepath.name} ({len(img_bytes) // 1024} KB raw, vision payload: {opt_note})",
                 "content": [
@@ -687,13 +733,18 @@ class BrowserManager:
             if not actions_list or not isinstance(actions_list, list):
                 return {"success": False, "error": "Parameter 'actions' must be a non-empty list of action objects."}
 
+            pre_navigated_step0 = False
             if not self.is_active():
                 first_url = None
-                for a in actions_list:
-                    if isinstance(a, dict) and a.get("action") == "goto" and a.get("url"):
-                        first_url = a.get("url")
-                        break
-                init_res = await self._open_internal(first_url or "https://google.com")
+                if isinstance(actions_list[0], dict) and actions_list[0].get("action", "").lower().strip() == "goto":
+                    first_url = actions_list[0].get("url") or actions_list[0].get("target")
+                    pre_navigated_step0 = bool(first_url)
+                if not first_url:
+                    for a in actions_list:
+                        if isinstance(a, dict) and a.get("action") == "goto" and a.get("url"):
+                            first_url = a.get("url")
+                            break
+                init_res = await self._open_internal(first_url or "about:blank")
                 if not init_res.get("success"):
                     return {"success": False, "error": f"Failed to start browser for batch actions: {init_res.get('error')}"}
 
@@ -726,7 +777,8 @@ class BrowserManager:
                         url = item.get("url") or item.get("target") or "https://google.com"
                         if not url.startswith(("http://", "https://", "about:", "file://")):
                             url = "https://" + url
-                        await self._page.goto(url, wait_until="domcontentloaded", timeout=timeout if timeout > 5000 else 15000)
+                        if not (idx == 0 and pre_navigated_step0):
+                            await self._page.goto(url, wait_until="domcontentloaded", timeout=timeout if timeout > 5000 else 15000)
                         dur_ms = int((time.time() - t0) * 1000)
                         desc = f"goto {url}"
                         safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
@@ -836,6 +888,146 @@ class BrowserManager:
                         desc = f"screenshot ({res.get('filename')})"
                         safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
                         step_reports.append({"step": idx + 1, "action": "screenshot", "status": "ok", "path": res.get("path"), "elapsed_ms": dur_ms})
+
+                    elif action_type == "scroll":
+                        target = item.get("target") or item.get("selector")
+                        direction = str(item.get("direction") or "").lower().strip()
+                        delta_y = item.get("delta_y")
+                        if delta_y is None:
+                            delta_y = item.get("scroll")
+                        if target:
+                            loc = await smart_locate(self._page, target)
+                            await loc.scroll_into_view_if_needed(timeout=timeout)
+                            scroll_desc = f"scroll into view \"{target}\""
+                        elif direction == "top":
+                            await self._page.evaluate("window.scrollTo(0, 0)")
+                            scroll_desc = "scroll top"
+                        elif direction == "bottom":
+                            await self._page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                            scroll_desc = "scroll bottom"
+                        else:
+                            dy = int(delta_y) if delta_y is not None else (-600 if direction == "up" else 600)
+                            await self._page.evaluate("(dy) => window.scrollBy(0, dy)", dy)
+                            scroll_desc = f"scroll dy={dy}"
+                        dur_ms = int((time.time() - t0) * 1000)
+                        safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {scroll_desc:<50} {DIM}({dur_ms}ms){RESET}")
+                        step_reports.append({"step": idx + 1, "action": "scroll", "status": "ok", "elapsed_ms": dur_ms})
+
+                    elif action_type == "press_key":
+                        key = str(item.get("key") or item.get("value") or item.get("text") or "Enter")
+                        target = item.get("target") or item.get("selector")
+                        if target:
+                            loc = await smart_locate(self._page, target)
+                            await loc.press(key, timeout=timeout)
+                        else:
+                            await self._page.keyboard.press(key)
+                        dur_ms = int((time.time() - t0) * 1000)
+                        desc = f"press_key \"{key}\""
+                        safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
+                        step_reports.append({"step": idx + 1, "action": "press_key", "status": "ok", "key": key, "elapsed_ms": dur_ms})
+
+                    elif action_type == "hover":
+                        target = item.get("target") or item.get("selector") or ""
+                        loc = await smart_locate(self._page, target)
+                        await loc.hover(timeout=timeout)
+                        dur_ms = int((time.time() - t0) * 1000)
+                        desc = f"hover \"{target}\""
+                        safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
+                        step_reports.append({"step": idx + 1, "action": "hover", "status": "ok", "target": target, "elapsed_ms": dur_ms})
+
+                    elif action_type == "upload_file":
+                        target = item.get("target") or item.get("selector") or "input[type='file']"
+                        file_path = item.get("path") or item.get("files") or item.get("value")
+                        if not file_path:
+                            raise ValueError("upload_file requires 'path' (file path or list of paths).")
+                        loc = await smart_locate(self._page, target)
+                        await loc.set_input_files(file_path, timeout=timeout)
+                        dur_ms = int((time.time() - t0) * 1000)
+                        desc = f"upload_file \"{target}\""
+                        safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
+                        step_reports.append({"step": idx + 1, "action": "upload_file", "status": "ok", "target": target, "elapsed_ms": dur_ms})
+
+                    elif action_type == "list_tabs":
+                        pages = [p for p in self._context.pages if not p.is_closed()] if self._context else []
+                        tabs = []
+                        for i_p, p in enumerate(pages):
+                            try:
+                                p_title = await p.title()
+                            except Exception:
+                                p_title = ""
+                            tabs.append({"index": i_p, "url": p.url, "title": p_title, "active": p == self._page})
+                        extracted_data["tabs"] = tabs
+                        dur_ms = int((time.time() - t0) * 1000)
+                        desc = f"list_tabs ({len(tabs)} open)"
+                        safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
+                        step_reports.append({"step": idx + 1, "action": "list_tabs", "status": "ok", "tabs": tabs, "elapsed_ms": dur_ms})
+
+                    elif action_type == "switch_tab":
+                        pages = [p for p in self._context.pages if not p.is_closed()] if self._context else []
+                        chosen = None
+                        if item.get("index") is not None:
+                            tab_idx = int(item["index"])
+                            if 0 <= tab_idx < len(pages):
+                                chosen = pages[tab_idx]
+                        elif item.get("target") or item.get("url"):
+                            q = str(item.get("target") or item.get("url")).lower()
+                            for p in pages:
+                                p_title = (await p.title()).lower() if not p.is_closed() else ""
+                                if q in p.url.lower() or q in p_title:
+                                    chosen = p
+                                    break
+                        if not chosen:
+                            raise ValueError(f"No matching tab found ({len(pages)} tab(s) open).")
+                        self._page = chosen
+                        self._attach_page_listeners(self._page)
+                        await self._page.bring_to_front()
+                        dur_ms = int((time.time() - t0) * 1000)
+                        desc = f"switch_tab -> {self._page.url[:35]}"
+                        safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
+                        step_reports.append({"step": idx + 1, "action": "switch_tab", "status": "ok", "url": self._page.url, "elapsed_ms": dur_ms})
+
+                    elif action_type == "new_tab":
+                        new_page = await self._context.new_page()
+                        self._attach_page_listeners(new_page)
+                        self._page = new_page
+                        new_url = item.get("url") or item.get("target")
+                        if new_url:
+                            if not new_url.startswith(("http://", "https://", "about:", "file://")):
+                                new_url = "https://" + new_url
+                            await self._page.goto(new_url, wait_until="domcontentloaded", timeout=timeout if timeout > 5000 else 15000)
+                        dur_ms = int((time.time() - t0) * 1000)
+                        desc = f"new_tab {self._page.url[:38]}"
+                        safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
+                        step_reports.append({"step": idx + 1, "action": "new_tab", "status": "ok", "url": self._page.url, "elapsed_ms": dur_ms})
+
+                    elif action_type == "close_tab":
+                        pages = [p for p in self._context.pages if not p.is_closed()] if self._context else []
+                        target_p = self._page
+                        if item.get("index") is not None:
+                            tab_idx = int(item["index"])
+                            if 0 <= tab_idx < len(pages):
+                                target_p = pages[tab_idx]
+                        if target_p and not target_p.is_closed():
+                            await target_p.close()
+                        rem = [p for p in self._context.pages if not p.is_closed()] if self._context else []
+                        self._page = rem[-1] if rem else None
+                        dur_ms = int((time.time() - t0) * 1000)
+                        desc = f"close_tab ({len(rem)} remaining)"
+                        safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
+                        step_reports.append({"step": idx + 1, "action": "close_tab", "status": "ok", "remaining_tabs": len(rem), "elapsed_ms": dur_ms})
+
+                    elif action_type == "handle_dialog":
+                        val = str(item.get("value") or "accept").lower().strip()
+                        self._next_dialog_action = {
+                            "accept": val != "dismiss",
+                            "prompt_text": item.get("text"),
+                        }
+                        recent = list(self._dialogs)
+                        extracted_data["dialogs"] = recent
+                        dur_ms = int((time.time() - t0) * 1000)
+                        desc = f"handle_dialog ({'accept' if self._next_dialog_action['accept'] else 'dismiss'})"
+                        safe_print(f"{CYAN}│{RESET} {GREEN}[✓]{RESET} {idx+1}. {desc:<50} {DIM}({dur_ms}ms){RESET}")
+                        step_reports.append({"step": idx + 1, "action": "handle_dialog", "status": "ok", "recent_dialogs": recent, "elapsed_ms": dur_ms})
 
                     else:
                         raise ValueError(f"Unknown browser action: '{action_type}'")
@@ -1081,9 +1273,14 @@ class BrowserManager:
         except Exception as e:
             logger.debug(f"Playwright stop error: {e}")
 
+        for t in list(self._bg_tasks):
+            if not t.done():
+                t.cancel()
+        self._bg_tasks.clear()
         self._page = None
         self._context = None
         self._playwright = None
         self._console_logs.clear()
         self._network_requests.clear()
+        self._dialogs.clear()
         return {"success": True, "message": "Browser session closed successfully (persistent profile saved)."}

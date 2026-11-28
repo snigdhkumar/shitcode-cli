@@ -4,18 +4,29 @@ Connects the worker thread to the interactive desktop session (WinSta0\Default o
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
+import functools
 import logging
 import os
 import sys
 import threading
-from typing import Any, Optional
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger("shitcode.tools.desktop.accessibility.session")
 _IS_WIN = sys.platform == "win32"
 _IS_LINUX = sys.platform.startswith("linux")
 
 _LOCAL = threading.local()
+# Single dedicated STA worker thread so Windows COM UIA pointers stay in the same apartment.
+_STA_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shitcode_uia_sta")
+
+
+async def run_in_sta(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Execute a synchronous accessibility call on the dedicated STA worker thread."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_STA_EXECUTOR, functools.partial(fn, *args, **kwargs))
 
 
 def ensure_desktop_session() -> bool:

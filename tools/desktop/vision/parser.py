@@ -11,7 +11,8 @@ VALID_ACTIONS = {
     "screenshot", "mouse_move", "left_click", "right_click", "double_click",
     "triple_click", "middle_click", "mouse_down", "mouse_up", "left_click_drag",
     "type", "key", "press_enter", "press_hotkey", "hotkey", "scroll", "wait", "cursor_position",
-    "clipboard_write", "clipboard_read", "clipboard_paste", "window_focus", "window_state"
+    "clipboard_write", "clipboard_read", "clipboard_paste", "window_focus", "window_state",
+    "wait_for_window",
 }
 
 
@@ -33,7 +34,7 @@ def parse_action_params(
 
     # Resolve text / value aliases per action
     val = text or kwargs.get("value") or ""
-    if act == "window_focus" and not val:
+    if act in ("window_focus", "wait_for_window") and not val:
         val = kwargs.get("title") or kwargs.get("window_id") or kwargs.get("app_name") or kwargs.get("name") or ""
     elif act == "window_state" and not val:
         val = kwargs.get("state") or kwargs.get("mode") or "restore"

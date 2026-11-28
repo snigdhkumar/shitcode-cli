@@ -23,7 +23,7 @@ from core.config import (
     set_device_token,
 )
 from core.console import async_prompt_line, interactive_console_loop
-from core.models import ClientState, TOOLS_MAP
+from core.models import ClientState, MODIFYING_TOOLS, TOOLS_MAP
 from core.terminal_io import clear_screen
 from core.updater import (
     CLIENT_VERSION,
@@ -223,7 +223,7 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Any:
 
     # Normalize alias parameter names
     norm_args = dict(arguments)
-    if tool_name in ("grep_search", "search_files"):
+    if tool_name == "grep_search":
         if "pattern" in norm_args and "query" not in norm_args:
             norm_args["query"] = norm_args["pattern"]
         elif "query" in norm_args and "pattern" not in norm_args:
@@ -238,7 +238,7 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Any:
             norm_args["replacements"] = norm_args["patches"]
         elif "replacements" in norm_args and "patches" not in norm_args:
             norm_args["patches"] = norm_args["replacements"]
-    elif tool_name in ("patch_file", "patch"):
+    elif tool_name == "patch_file":
         if "old_string" not in norm_args:
             if "old_str" in norm_args:
                 norm_args["old_string"] = norm_args["old_str"]
@@ -251,10 +251,17 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Any:
                 norm_args["new_string"] = norm_args["new_text"]
 
     sig = inspect.signature(fn)
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
     valid_args = {}
-    for param_name, _ in sig.parameters.items():
-        if param_name in norm_args:
-            valid_args[param_name] = norm_args[param_name]
+    if has_var_kw:
+        for k, v in norm_args.items():
+            if k in ("device", "timeout") and k not in sig.parameters:
+                continue
+            valid_args[k] = v
+    else:
+        for param_name, _ in sig.parameters.items():
+            if param_name in norm_args:
+                valid_args[param_name] = norm_args[param_name]
 
     if inspect.iscoroutinefunction(fn):
         result = await fn(**valid_args)
@@ -278,30 +285,31 @@ async def handle_tool_call_worker(
     permission_lock: asyncio.Lock,
 ):
     """Execute a tool call in an independent non-blocking task with safety timeout and concurrency support."""
-    if state.ask_permission:
+    if state.ask_permission and tool_name in MODIFYING_TOOLS:
         async with permission_lock:
-            perm_result = await confirm_tool_execution(tool_name, arguments, state)
-            if perm_result == "always":
-                state.ask_permission = False
-                set_ask_permission(False)
-                state.recently_changed_fields.add("security")
-                print(f"         {YELLOW}● Switched to Auto-Approve for the remainder of this session.{RESET}")
-            elif perm_result == "quit":
-                print(f"         {RED}● Session stopped by user.{RESET}")
-                state.is_running = False
-                await ws.close()
-                return
-            elif perm_result == "deny":
-                req_entry["status"] = "declined"
-                print(f"         {RED}[-] Action declined by user.{RESET}")
-                async with ws_send_lock:
-                    await ws.send(json.dumps({
-                        "type": "tool_result",
-                        "call_id": call_id,
-                        "success": False,
-                        "error": "Action declined by user on local machine.",
-                    }))
-                return
+            if state.ask_permission:
+                perm_result = await confirm_tool_execution(tool_name, arguments, state)
+                if perm_result == "always":
+                    state.ask_permission = False
+                    set_ask_permission(False)
+                    state.recently_changed_fields.add("security")
+                    print(f"         {YELLOW}● Switched to Auto-Approve for the remainder of this session.{RESET}")
+                elif perm_result == "quit":
+                    print(f"         {RED}● Session stopped by user.{RESET}")
+                    state.is_running = False
+                    await ws.close()
+                    return
+                elif perm_result == "deny":
+                    req_entry["status"] = "declined"
+                    print(f"         {RED}[-] Action declined by user.{RESET}")
+                    async with ws_send_lock:
+                        await ws.send(json.dumps({
+                            "type": "tool_result",
+                            "call_id": call_id,
+                            "success": False,
+                            "error": "Action declined by user on local machine.",
+                        }))
+                    return
 
     t_start = time.perf_counter()
     raw_timeout = arguments.get("timeout")
@@ -437,123 +445,127 @@ async def run_client_loop(
                         except Exception:
                             break
 
-                ping_task = asyncio.create_task(keepalive_ping())
-
-                welcome_raw = await ws.recv()
+                ping_task: Optional[asyncio.Task] = None
                 try:
-                    welcome = json.loads(welcome_raw)
-                except Exception:
-                    welcome = {}
-
-                if welcome.get("type") == "error":
-                    err_code = welcome.get("code")
-                    err_msg = welcome.get("error", "Authentication error")
-
-                    if err_code in (4003, 4008):
-                        reset_device_token()
-                        print_invalid_token_card(reason="Client token was rotated or revoked." if err_code == 4008 else err_msg)
-                        new_token = await async_prompt_line(
-                            state,
-                            f"\n{BOLD}{ORANGE}[?] Enter your Client Token (sc_client_...):{RESET} "
-                        )
-                        if not new_token:
-                            print(f"{DIM}[*] Exiting.{RESET}")
-                            state.is_running = False
-                            return
-                        current_token = new_token
-                        cfg = load_config()
-                        cfg["device_token"] = new_token
-                        save_config(cfg)
-                        backoff = 0
-                        continue
-                    elif err_code == 4429:
-                        print(f"\n{YELLOW}[!] Rate limit: {err_msg}. Cooling down for 30s...{RESET}")
-                        await asyncio.sleep(30)
-                        continue
-
-                state.device_name = welcome.get("device_name", "Local PC")
-                state.user_email = welcome.get("user_email") or "user"
-                state.session_id = welcome.get("session_id", "active")
-                session_established = True
-
-                print_banner(state)
-
-                async for message in ws:
-                    if not state.is_running:
-                        break
-
+                    welcome_raw = await ws.recv()
                     try:
-                        data = json.loads(message)
+                        welcome = json.loads(welcome_raw)
                     except Exception:
-                        continue
+                        welcome = {}
 
-                    msg_type = data.get("type")
+                    if welcome.get("type") == "error":
+                        err_code = welcome.get("code")
+                        err_msg = welcome.get("error", "Authentication error")
 
-                    if msg_type == "call_tool":
-                        call_id = data.get("call_id")
-                        tool_name = data.get("tool")
-                        arguments = data.get("arguments", {})
-
-                        t_stamp = datetime.now().strftime("%H:%M:%S")
-                        req_entry = {
-                            "tool": tool_name,
-                            "arguments": arguments,
-                            "time": t_stamp,
-                            "status": "running",
-                            "elapsed_ms": None,
-                            "is_visual": False,
-                            "error": None,
-                        }
-                        if not hasattr(state, "request_history") or state.request_history is None:
-                            state.request_history = []
-                        state.request_history.append(req_entry)
-                        if len(state.request_history) > 40:
-                            state.request_history = state.request_history[-40:]
-                        state.last_ai_request = req_entry
-                        print(format_ai_request(tool_name, arguments, t_stamp, expanded=getattr(state, "expanded_request_view", False)))
-
-                        # Dispatch tool execution as an independent non-blocking task
-                        task = asyncio.create_task(
-                            handle_tool_call_worker(
-                                call_id,
-                                tool_name,
-                                arguments,
-                                req_entry,
+                        if err_code in (4003, 4008):
+                            reset_device_token()
+                            print_invalid_token_card(reason="Client token was rotated or revoked." if err_code == 4008 else err_msg)
+                            new_token = await async_prompt_line(
                                 state,
-                                ws,
-                                ws_send_lock,
-                                permission_lock,
+                                f"\n{BOLD}{ORANGE}[?] Enter your Client Token (sc_client_...):{RESET} "
                             )
-                        )
-                        active_tool_tasks.add(task)
-                        task.add_done_callback(active_tool_tasks.discard)
-
-                    elif msg_type == "ping":
-                        async with ws_send_lock:
-                            await ws.send(json.dumps({"type": "pong"}))
-
-                    elif msg_type == "error":
-                        err_code = data.get("code")
-                        err_msg = data.get("error", "Server notification")
-                        if err_code == 4009:
-                            print(f"\n{YELLOW}╭────────────────────────────────────────────────────────────────────────╮{RESET}")
-                            print(f"{YELLOW}│{RESET} {BOLD}{YELLOW}Session Superseded (Code 4009){RESET}                                      {YELLOW}│{RESET}")
-                            print(f"{YELLOW}│{RESET} Another client instance just connected with this Client Token.          {YELLOW}│{RESET}")
-                            print(f"{YELLOW}╰────────────────────────────────────────────────────────────────────────╯{RESET}")
-                            ans = await async_prompt_line(state, f"{BOLD}[?] Reconnect and take over active session? [Y/n]: {RESET}")
-                            if ans.lower() not in ("y", "yes", ""):
-                                print(f"{DIM}[*] Disconnected cleanly.{RESET}")
+                            if not new_token:
+                                print(f"{DIM}[*] Exiting.{RESET}")
                                 state.is_running = False
                                 return
-                            break
-                        elif err_code in (4003, 4008):
-                            reset_device_token()
-                            print_invalid_token_card(reason=err_msg)
-                            break
+                            current_token = new_token
+                            cfg = load_config()
+                            cfg["device_token"] = new_token
+                            save_config(cfg)
+                            backoff = 0
+                            continue
                         elif err_code == 4429:
-                            print(f"\n{YELLOW}[!] Connection rate limit reached ({err_msg}). Cooling down for 30s...{RESET}")
+                            print(f"\n{YELLOW}[!] Rate limit: {err_msg}. Cooling down for 30s...{RESET}")
                             await asyncio.sleep(30)
+                            continue
+
+                    state.device_name = welcome.get("device_name", "Local PC")
+                    state.user_email = welcome.get("user_email") or "user"
+                    state.session_id = welcome.get("session_id", "active")
+                    session_established = True
+                    ping_task = asyncio.create_task(keepalive_ping())
+
+                    print_banner(state)
+
+                    async for message in ws:
+                        if not state.is_running:
                             break
+
+                        try:
+                            data = json.loads(message)
+                        except Exception:
+                            continue
+
+                        msg_type = data.get("type")
+
+                        if msg_type == "call_tool":
+                            call_id = data.get("call_id")
+                            tool_name = data.get("tool")
+                            arguments = data.get("arguments", {})
+
+                            t_stamp = datetime.now().strftime("%H:%M:%S")
+                            req_entry = {
+                                "tool": tool_name,
+                                "arguments": arguments,
+                                "time": t_stamp,
+                                "status": "running",
+                                "elapsed_ms": None,
+                                "is_visual": False,
+                                "error": None,
+                            }
+                            if not hasattr(state, "request_history") or state.request_history is None:
+                                state.request_history = []
+                            state.request_history.append(req_entry)
+                            if len(state.request_history) > 40:
+                                state.request_history = state.request_history[-40:]
+                            state.last_ai_request = req_entry
+                            print(format_ai_request(tool_name, arguments, t_stamp, expanded=getattr(state, "expanded_request_view", False)))
+
+                            # Dispatch tool execution as an independent non-blocking task
+                            task = asyncio.create_task(
+                                handle_tool_call_worker(
+                                    call_id,
+                                    tool_name,
+                                    arguments,
+                                    req_entry,
+                                    state,
+                                    ws,
+                                    ws_send_lock,
+                                    permission_lock,
+                                )
+                            )
+                            active_tool_tasks.add(task)
+                            task.add_done_callback(active_tool_tasks.discard)
+
+                        elif msg_type == "ping":
+                            async with ws_send_lock:
+                                await ws.send(json.dumps({"type": "pong"}))
+
+                        elif msg_type == "error":
+                            err_code = data.get("code")
+                            err_msg = data.get("error", "Server notification")
+                            if err_code == 4009:
+                                print(f"\n{YELLOW}╭────────────────────────────────────────────────────────────────────────╮{RESET}")
+                                print(f"{YELLOW}│{RESET} {BOLD}{YELLOW}Session Superseded (Code 4009){RESET}                                      {YELLOW}│{RESET}")
+                                print(f"{YELLOW}│{RESET} Another client instance just connected with this Client Token.          {YELLOW}│{RESET}")
+                                print(f"{YELLOW}╰────────────────────────────────────────────────────────────────────────╯{RESET}")
+                                ans = await async_prompt_line(state, f"{BOLD}[?] Reconnect and take over active session? [Y/n]: {RESET}")
+                                if ans.lower() not in ("y", "yes", ""):
+                                    print(f"{DIM}[*] Disconnected cleanly.{RESET}")
+                                    state.is_running = False
+                                    return
+                                break
+                            elif err_code in (4003, 4008):
+                                reset_device_token()
+                                print_invalid_token_card(reason=err_msg)
+                                break
+                            elif err_code == 4429:
+                                print(f"\n{YELLOW}[!] Connection rate limit reached ({err_msg}). Cooling down for 30s...{RESET}")
+                                await asyncio.sleep(30)
+                                break
+                finally:
+                    if ping_task is not None and not ping_task.done():
+                        ping_task.cancel()
 
         except websockets.exceptions.ConnectionClosed as cc:
             if "ping_task" in locals() and not ping_task.done():

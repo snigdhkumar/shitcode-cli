@@ -1,5 +1,5 @@
 """Tool Aggregator and Registry for ShitCode.
-Registers all 34 high-performance autonomous coding, browser, multimodal, and computer control tools onto MCPServer.
+Registers all 35 high-performance autonomous coding, browser, multimodal, and computer control tools onto MCPServer.
 """
 
 from __future__ import annotations
@@ -30,11 +30,10 @@ except Exception as e:
 
 # 2. Filesystem & Precision Editing
 try:
-    from tools.filesystem import read_file, write_file, patch_file, patch, multi_patch_file, list_dir
+    from tools.filesystem import read_file, write_file, patch_file, multi_patch_file, list_dir
     _register(read_file)
     _register(write_file)
     _register(patch_file)
-    _register(patch)
     _register(multi_patch_file)
     _register(list_dir)
 except Exception as e:
@@ -42,10 +41,9 @@ except Exception as e:
 
 # 3. Search & Repo Inspection
 try:
-    from tools.search import grep_search, find_files, search_files, git_status
+    from tools.search import grep_search, find_files, git_status
     _register(grep_search)
     _register(find_files)
-    _register(search_files)
     _register(git_status)
 except Exception as e:
     logger.warning(f"Failed to load search tools: {e}")
@@ -72,8 +70,6 @@ except Exception as e:
 try:
     from tools.browser import (
         browser_open,
-        browser_click,
-        browser_type,
         browser_extract,
         browser_screenshot,
         browser_actions,
@@ -83,8 +79,6 @@ try:
         browser_close,
     )
     _register(browser_open)
-    _register(browser_click)
-    _register(browser_type)
     _register(browser_extract)
     _register(browser_screenshot)
     _register(browser_actions)

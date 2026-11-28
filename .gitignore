@@ -12,12 +12,13 @@ __pycache__/
 *.so
 .env
 .env.*
-!skills/**/.env
-!skills/**/.env.*
-!skills/**/.env.example
 env/
 venv/
 .venv/
+
+# User-created skills (never tracked or shipped as prebuilt)
+skills/*
+!skills/.gitkeep
 
 # Local backups
 backup/
