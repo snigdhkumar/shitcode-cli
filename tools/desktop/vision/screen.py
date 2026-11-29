@@ -9,6 +9,8 @@ import io
 import logging
 import os
 import sys
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -103,7 +105,17 @@ class ScreenManager:
 
             out_buf = io.BytesIO()
             pil_img.save(out_buf, format="JPEG", quality=quality, optimize=True)
-            b64_data = base64.b64encode(out_buf.getvalue()).decode("utf-8")
+            jpeg_bytes = out_buf.getvalue()
+
+            filename = f"desktop_{int(time.time())}_{uuid.uuid4().hex[:8]}.jpg"
+            filepath = SCREENSHOTS_DIR / filename
+            try:
+                SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+                filepath.write_bytes(jpeg_bytes)
+            except Exception as save_err:
+                logger.debug(f"Screenshot disk save notice: {save_err}")
+
+            b64_data = base64.b64encode(jpeg_bytes).decode("utf-8")
             self._last_display = {
                 "left": int(target_mon.get("left", 0)),
                 "top": int(target_mon.get("top", 0)),
@@ -116,8 +128,10 @@ class ScreenManager:
             return {
                 "success": True,
                 "ok": True,
+                "filename": filename,
+                "path": str(filepath),
                 "content": [
-                    {"type": "text", "text": f"Screenshot taken: {orig_w}x{orig_h} (scaled to {pil_img.size[0]}x{pil_img.size[1]})."},
+                    {"type": "text", "text": f"Screenshot taken: {orig_w}x{orig_h} (scaled to {pil_img.size[0]}x{pil_img.size[1]}, saved to {filename})."},
                     {"type": "image", "data": b64_data, "mimeType": "image/jpeg", "mime_type": "image/jpeg"},
                 ],
                 "display": {
