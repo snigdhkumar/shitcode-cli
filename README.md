@@ -1,8 +1,8 @@
 # ShitCode CLI
 
-ShitCode Local Client Agent connects your local computer to AI assistants (ChatGPT, Claude Desktop, Cursor, and custom LLM agents) through an outbound-only WebSocket reverse tunnel.
+ShitCode Local Client Agent connects your local computer to AI assistants (ChatGPT, Claude, Gemini, Grok, Perplexity, and custom MCP agents) through an outbound-only WebSocket reverse tunnel.
 
-Zero open ports, zero port forwarding, with native Windows (PowerShell) and Linux (Bash) execution.
+Zero open ports, zero port forwarding, and **zero manual Python installation required**—on first launch, `shitcode.bat` / `shitcode.sh` automatically sets up an isolated runtime right inside the folder.
 
 ## Quick Start
 
@@ -21,47 +21,39 @@ chmod +x shitcode.sh
 ./shitcode.sh
 ```
 
+Or download the 1-click `.zip` bundle from [https://shitcode.in/downloads/shitcode.zip](https://shitcode.in/downloads/shitcode.zip), extract it, and run `shitcode.bat` (Windows) or `./shitcode.sh` (Linux).
+
 ## Setup & Authentication
 
 1. Open your ShitCode Dashboard at [https://dashboard.shitcode.in](https://dashboard.shitcode.in)
 2. Go to **Devices** and copy your permanent **Client Token** (`sc_client_...`)
-3. On first run, paste your client token when prompted. It will be stored locally in `config.json`.
+3. On first run, paste your client token when prompted. It is stored locally in `config.json`.
 4. Choose your project workspace directory when prompted.
 
-## CLI Commands
+## Interactive Slash Commands
 
-Inside the interactive terminal:
-- `browser <cmd>`: Control browser engine (`browser open [url]`, `close`, `status`, `install`).
-- `update [-y]`: Update client to the latest version via Git.
-- `workspace <path>`: Switch project folder live without restarting.
-- `perm`: Toggle between Auto-Approve and Interactive Approval.
-- `status`: View live connection uptime, session ID, and ping.
-- `tools`: List all 26 available tools and dynamic descriptions.
-- `token`: View masked active device token.
-- `reset`: Reset active device token and configure a new one.
-- `clear`: Clear screen and re-render status banner.
-- `help`: Show cheat sheet.
-- `quit`: Safely disconnect and exit.
+Type `/` inside the live terminal for autocomplete:
+- `/diff`: Review pending AI file changes (inspect hunks, accept, or safely revert with 3-way merge protection).
+- `/permissions`: Switch tool policy (`auto`, `workspace_only`, `ask_everytime`, `custom`) or configure per-tool rules.
+- `/context`: View active workspace `CONTEXT.md` and `HISTORY.md`.
+- `/workspace <path>`: Switch project folder live without restarting.
+- `/browser <cmd>`: Manage browser automation (`status`, `open [url]`, `close`, `install`, `clean`).
+- `/status`: View live connection latency, uptime, policy, pending files, and session ID.
+- `/tools`: List all active local MCP tools.
+- `/reconnect`: Force reconnect the WebSocket tunnel immediately.
+- `/expand` (or `Ctrl+O`): Toggle compact vs. expanded tool output.
+- `/update`: Manually trigger an update from GitHub.
+- `/token` / `/reset-token`: View or replace your saved Client Token.
+- `/clear` / `/help` / `/quit`: Clear banner, show help, or disconnect cleanly.
 
-## Updating
+## Automatic Updates
 
-To update ShitCode CLI to the latest release:
+ShitCode CLI automatically checks GitHub for new releases on launch and updates itself safely (supporting both Git-cloned and `.zip` installs) while preserving your `config.json`, custom `skills/`, isolated `resources/`, and `.browsers/`.
 
-```bash
-python shitcode.py update
-```
-
-To update directly without confirmation:
-```bash
-python shitcode.py update -y
-```
-
-Or run `update` or `update -y` inside the active CLI session.
-
-> Note: Updating preserves your saved `config.json` and custom `skills/`.
+Pass `--no-auto-update` (or set `SHITCODE_NO_AUTO_UPDATE=1`) to skip the startup check, or see what's new at [https://shitcode.in/changelog/](https://shitcode.in/changelog/).
 
 ## Architecture & Security
 
-- **Outbound-only connection**: Client dials outward to `wss://api.shitcode.in/ws/client`. No listening ports are exposed on your network.
-- **Interactive Approval Mode**: Option `--ask-permission` prompts for confirmation before modifying actions or shell commands execute.
+- **Outbound-only connection**: Dials outward to `wss://api.shitcode.in/ws/client`. No listening ports are exposed on your network.
+- **Granular Permissions**: Launch with `--policy <auto|workspace_only|ask_everytime|custom>` or `--ask-permission` to approve modifying actions before they run.
 - **Config Privacy**: `config.json` is strictly ignored by Git and never uploaded or shared.
