@@ -61,6 +61,7 @@ from core.updater import (
     CLIENT_VERSION,
     PRODUCTION_GATEWAY_URL,
     UPDATE_CHECK_URL,
+    auto_update_if_needed,
     check_for_updates_sync,
     execute_update_routine,
     is_newer_version,
@@ -164,6 +165,7 @@ def main():
     parser.add_argument("--policy", choices=["auto", "workspace_only", "ask_everytime", "custom"], help="Set tool permission policy (auto | workspace_only | ask_everytime | custom)")
     parser.add_argument("--dangerously-skip-permissions", action="store_true", help="Alias for --policy auto (auto-approve all tool calls without prompting)")
     parser.add_argument("--reset-token", action="store_true", help="Clear saved client token from config.json and prompt for a new one")
+    parser.add_argument("--no-auto-update", action="store_true", help="Skip automatic GitHub update check on startup")
     parser.add_argument("--ipc-stdio", action="store_true", help="Run in structured NDJSON stdio IPC mode for the ShitCode Desktop App")
     parser.add_argument("-v", "--version", action="version", version=f"ShitCode Client v{CLIENT_VERSION}")
 
@@ -217,6 +219,15 @@ def main():
         except KeyboardInterrupt:
             pass
         return
+
+    if not args.no_auto_update:
+        if auto_update_if_needed():
+            try:
+                if sys.stdin.isatty():
+                    input(f"{DIM}Press Enter to close and restart ShitCode CLI...{RESET}")
+            except (KeyboardInterrupt, EOFError):
+                pass
+            sys.exit(0)
 
     print_startup_intro()
     cfg = load_config()
