@@ -37,14 +37,17 @@ def execute_code(
         temp_path = f.name
 
     try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         proc = subprocess.run(
             [sys.executable, temp_path],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            creationflags=creationflags,
         )
 
         output = proc.stdout

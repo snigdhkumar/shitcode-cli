@@ -57,7 +57,7 @@ try:
 except Exception as e:
     logger.warning(f"Failed to load execution/scraping tools: {e}")
 
-# 5. Self-Improving Skills
+# 5. Self-Improving Skills & Active Session Context
 try:
     from tools.skills import skills_list, skill_view, skill_manage
     _register(skills_list)
@@ -65,6 +65,12 @@ try:
     _register(skill_manage)
 except Exception as e:
     logger.warning(f"Failed to load skills tools: {e}")
+
+try:
+    from tools.session import session_context
+    _register(session_context)
+except Exception as e:
+    logger.warning(f"Failed to load session_context tool: {e}")
 
 # 6. Browser Automation (Playwright) & DevTools Telemetry
 try:

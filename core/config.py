@@ -11,7 +11,10 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger("shitcode.config")
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-CONFIG_FILE = ROOT_DIR / "config.json"
+_DATA_DIR_ENV = os.environ.get("SHITCODE_DATA_DIR", "").strip()
+DATA_DIR = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else ROOT_DIR
+_CONFIG_PATH_ENV = os.environ.get("SHITCODE_CONFIG_PATH", "").strip()
+CONFIG_FILE = Path(_CONFIG_PATH_ENV).resolve() if _CONFIG_PATH_ENV else (DATA_DIR / "config.json")
 
 
 def get_fallback_workspace() -> str:
@@ -27,6 +30,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "device_token": "",
     "workspace_dir": "",
     "ask_permission": False,
+    "tool_policy": "auto",  # auto | workspace_only | ask_everytime
+    "tool_permissions": {},  # { tool_name: "allow" | "ask" | "disallow" }
+    "ask_on_readonly": False,
+    "default_timeout": 120,
+    "auto_bootstrap": True,
+    "max_context_chars": 0,
     "terminal": {
         "timeout": 120,
         "default_shell": "auto",  # auto, powershell, cmd, bash
@@ -76,6 +85,7 @@ def load_config() -> Dict[str, Any]:
 def save_config(cfg: Dict[str, Any]) -> None:
     """Save configuration dictionary to config.json."""
     try:
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2, ensure_ascii=False)
             f.write("\n")
@@ -117,4 +127,17 @@ def set_ask_permission(enabled: bool) -> None:
     """Persist ask_permission setting into config.json."""
     cfg = load_config()
     cfg["ask_permission"] = bool(enabled)
+    cfg["tool_policy"] = "ask_everytime" if enabled else "auto"
     save_config(cfg)
+
+
+def set_tool_policy(policy: str) -> str:
+    """Persist 4-tier tool_policy ('auto' | 'workspace_only' | 'ask_everytime' | 'custom')."""
+    clean = str(policy or "auto").strip().lower()
+    if clean not in ("auto", "workspace_only", "ask_everytime", "custom"):
+        clean = "auto"
+    cfg = load_config()
+    cfg["tool_policy"] = clean
+    cfg["ask_permission"] = (clean == "ask_everytime")
+    save_config(cfg)
+    return clean

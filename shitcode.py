@@ -105,6 +105,7 @@ from core.console import (
 )
 
 # Reverse tunnel and tool execution
+from core import ipc as ipc_bridge
 from core.tunnel import (
     confirm_tool_execution,
     execute_tool,
@@ -159,11 +160,63 @@ def main():
     )
     parser.add_argument("-t", "--token", help="Client Token from dashboard.shitcode.in (sc_client_...)")
     parser.add_argument("-w", "--workspace", help="Base workspace directory for file and terminal operations")
-    parser.add_argument("-p", "--ask-permission", action="store_true", help="Prompt for manual confirmation before executing shell commands or code")
+    parser.add_argument("-p", "--ask-permission", action="store_true", help="Prompt for manual confirmation before executing modifying tools")
+    parser.add_argument("--policy", choices=["auto", "workspace_only", "ask_everytime", "custom"], help="Set tool permission policy (auto | workspace_only | ask_everytime | custom)")
+    parser.add_argument("--dangerously-skip-permissions", action="store_true", help="Alias for --policy auto (auto-approve all tool calls without prompting)")
     parser.add_argument("--reset-token", action="store_true", help="Clear saved client token from config.json and prompt for a new one")
+    parser.add_argument("--ipc-stdio", action="store_true", help="Run in structured NDJSON stdio IPC mode for the ShitCode Desktop App")
     parser.add_argument("-v", "--version", action="version", version=f"ShitCode Client v{CLIENT_VERSION}")
 
     args = parser.parse_args()
+
+    if args.ipc_stdio:
+        ipc_bridge.enable_ipc_mode()
+        cfg = load_config()
+        raw_workspace = args.workspace or cfg.get("workspace_dir") or get_fallback_workspace()
+        if is_internal_client_path(raw_workspace):
+            raw_workspace = get_fallback_workspace()
+        workspace_path = str(Path(raw_workspace).resolve())
+        set_workspace_dir(workspace_path)
+        apply_workspace(workspace_path)
+
+        token = (
+            args.token
+            or cfg.get("client_token")
+            or cfg.get("device_token")
+            or os.getenv("SHITCODE_CLIENT_TOKEN")
+            or os.getenv("SHITCODE_DEVICE_TOKEN")
+            or ""
+        ).strip()
+        if not token:
+            ipc_bridge.emit("status", state="auth_required", message="Client token is required.")
+            sys.exit(2)
+        if args.token:
+            set_device_token(token)
+
+        ask_permission = bool(args.ask_permission or cfg.get("ask_permission", False))
+        tool_policy = str(cfg.get("tool_policy") or ("ask_everytime" if ask_permission else "auto"))
+        if args.ask_permission:
+            tool_policy = "ask_everytime"
+        ask_on_readonly = bool(cfg.get("ask_on_readonly", False))
+        default_timeout = int(cfg.get("default_timeout", 120) or 120)
+        from core.session_state import configure_session_options
+        configure_session_options(
+            max_context_chars=cfg.get("max_context_chars", 0),
+            auto_bootstrap=cfg.get("auto_bootstrap", True),
+        )
+        try:
+            asyncio.run(run_client_loop(
+                device_token=token,
+                workspace_dir=workspace_path,
+                ask_permission=(tool_policy == "ask_everytime"),
+                tool_policy=tool_policy,
+                ask_on_readonly=ask_on_readonly,
+                default_timeout=default_timeout,
+                tool_permissions=cfg.get("tool_permissions") if isinstance(cfg.get("tool_permissions"), dict) else {},
+            ))
+        except KeyboardInterrupt:
+            pass
+        return
 
     print_startup_intro()
     cfg = load_config()
@@ -212,13 +265,30 @@ def main():
             set_device_token(token)
             print(f"{GREEN}[+] Client token saved to config.json!{RESET}")
 
-    ask_permission = args.ask_permission or cfg.get("ask_permission", False)
+    ask_permission = bool(args.ask_permission or cfg.get("ask_permission", False))
+    tool_policy = str(cfg.get("tool_policy") or ("ask_everytime" if ask_permission else "auto"))
+    if args.dangerously_skip_permissions:
+        tool_policy = "auto"
+    elif args.policy:
+        tool_policy = args.policy
+    elif args.ask_permission:
+        tool_policy = "ask_everytime"
+
+    from core.session_state import configure_session_options
+    configure_session_options(
+        max_context_chars=cfg.get("max_context_chars", 0),
+        auto_bootstrap=cfg.get("auto_bootstrap", True),
+    )
 
     try:
         asyncio.run(run_client_loop(
             device_token=token,
             workspace_dir=str(Path(workspace_path).resolve()),
-            ask_permission=ask_permission,
+            ask_permission=(tool_policy == "ask_everytime"),
+            tool_policy=tool_policy,
+            ask_on_readonly=bool(cfg.get("ask_on_readonly", False)),
+            default_timeout=int(cfg.get("default_timeout", 120) or 120),
+            tool_permissions=cfg.get("tool_permissions") if isinstance(cfg.get("tool_permissions"), dict) else {},
         ))
     except KeyboardInterrupt:
         print(f"\n\n{DIM}[*] ShitCode Client stopped by user.{RESET}")

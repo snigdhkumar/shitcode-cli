@@ -8,6 +8,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import random
 import socket
 import sys
 import time
@@ -21,9 +22,26 @@ from core.config import (
     save_config,
     set_ask_permission,
     set_device_token,
+    set_tool_policy,
 )
 from core.console import async_prompt_line, interactive_console_loop
+from core import file_review
+from core import ipc as ipc_bridge
+
+
+def _is_ws_open(ws: Any) -> bool:
+    """Safely check whether a websockets client connection is open across websockets 12-17+."""
+    if ws is None:
+        return False
+    state = getattr(ws, "state", None)
+    if state is not None:
+        return getattr(state, "name", str(state)).upper() == "OPEN"
+    closed = getattr(ws, "closed", None)
+    if closed is not None:
+        return not bool(closed)
+    return True
 from core.models import ClientState, MODIFYING_TOOLS, TOOLS_MAP
+from core.session_state import maybe_build_bootstrap_context
 from core.terminal_io import clear_screen
 from core.updater import (
     CLIENT_VERSION,
@@ -274,6 +292,62 @@ async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Any:
     return str(result) if result is not None else ""
 
 
+_WORKSPACE_EDIT_TOOLS = {"write_file", "patch_file", "multi_patch_file"}
+
+
+def _is_path_inside_workspace(raw_path: str, workspace_dir: str) -> bool:
+    """Resolve symlinks & '..' segments and verify target path is strictly inside workspace_dir."""
+    try:
+        ws_root = Path(workspace_dir or os.getcwd()).resolve()
+        p = Path(raw_path)
+        if not p.is_absolute():
+            p = ws_root / p
+        resolved = p.resolve()
+        return resolved == ws_root or resolved.is_relative_to(ws_root)
+    except Exception:
+        return False
+
+
+def _requires_approval(tool_name: str, arguments: Dict[str, Any], state: ClientState) -> bool:
+    """Evaluate 4-tier tool_policy ('auto' | 'workspace_only' | 'ask_everytime' | 'custom')."""
+    policy = (getattr(state, "tool_policy", "") or ("ask_everytime" if state.ask_permission else "auto")).lower()
+    if policy == "auto":
+        return False
+    if policy == "ask_everytime":
+        return tool_name in MODIFYING_TOOLS
+    if policy == "custom":
+        # Unset tools in custom mode default to allow so ONLY user-selected 'ask' tools prompt
+        return False
+    if policy == "workspace_only":
+        if tool_name not in MODIFYING_TOOLS:
+            return False
+        if tool_name in _WORKSPACE_EDIT_TOOLS:
+            target = str(arguments.get("path") or "").strip()
+            if target and _is_path_inside_workspace(target, state.workspace_dir):
+                return False
+            return True
+        # Shell execution, code execution, browser/desktop/skill mutations always require approval
+        return True
+    return False
+
+
+def _resolve_tool_permission(tool_name: str, arguments: Dict[str, Any], state: ClientState) -> str:
+    """Resolve effective permission ('allow' | 'ask' | 'disallow').
+    - 'auto': never asks (always allow)
+    - 'workspace_only': auto-allows read-only & in-workspace edits, asks for others
+    - 'ask_everytime': asks for modifying tools
+    - 'custom': follows strictly user-configured per-tool rules in state.tool_permissions (unset -> allow)
+    """
+    policy = (getattr(state, "tool_policy", "") or ("ask_everytime" if state.ask_permission else "auto")).lower()
+    if policy == "custom":
+        overrides = getattr(state, "tool_permissions", None) or {}
+        override = str(overrides.get(tool_name, "")).lower().strip()
+        if override in ("allow", "ask", "disallow"):
+            return override
+        return "allow"
+    return "ask" if _requires_approval(tool_name, arguments, state) else "allow"
+
+
 async def handle_tool_call_worker(
     call_id: str,
     tool_name: str,
@@ -283,16 +357,87 @@ async def handle_tool_call_worker(
     ws: websockets.WebSocketClientProtocol,
     ws_send_lock: asyncio.Lock,
     permission_lock: asyncio.Lock,
+    caller_id: Optional[str] = None,
 ):
     """Execute a tool call in an independent non-blocking task with safety timeout and concurrency support."""
-    if state.ask_permission and tool_name in MODIFYING_TOOLS:
+    # Guard 1: Runtime dependencies downloading lock
+    rt_dir = os.environ.get("SHITCODE_RUNTIME_DIR", "").strip()
+    if rt_dir:
+        rt_lock = Path(rt_dir) / ".bootstrap.lock"
+        if rt_lock.is_file():
+            busy_msg = "ShitCode desktop runtime is currently downloading. Please wait a moment and try again."
+            req_entry["status"] = "error"
+            req_entry["error"] = busy_msg
+            ipc_bridge.emit("tool_end", call_id=call_id, tool=tool_name, status="error", elapsed_ms=0, is_visual=False, error=busy_msg)
+            async with ws_send_lock:
+                await ws.send(json.dumps({"type": "tool_result", "call_id": call_id, "success": False, "error": busy_msg}))
+            return
+
+    # Guard 2: Browser downloading lock (applies to both Desktop App and Standalone CLI)
+    if tool_name.startswith("browser_"):
+        try:
+            from core.browser_installer import is_browser_downloading
+            if is_browser_downloading():
+                busy_msg = "ShitCode browser is currently downloading. Please wait a moment and try again."
+                req_entry["status"] = "error"
+                req_entry["error"] = busy_msg
+                ipc_bridge.emit("tool_end", call_id=call_id, tool=tool_name, status="error", elapsed_ms=0, is_visual=False, error=busy_msg)
+                print(f"         {YELLOW}[!] {busy_msg}{RESET}")
+                async with ws_send_lock:
+                    await ws.send(json.dumps({"type": "tool_result", "call_id": call_id, "success": False, "error": busy_msg}))
+                return
+        except Exception:
+            pass
+
+    ipc_bridge.emit(
+        "tool_start",
+        call_id=call_id,
+        tool=tool_name,
+        arguments=arguments,
+        time=req_entry.get("time"),
+    )
+
+    effective_perm = _resolve_tool_permission(tool_name, arguments, state)
+    if effective_perm == "disallow":
+        req_entry["status"] = "declined"
+        block_msg = f"Tool '{tool_name}' is disallowed by user permission settings."
+        ipc_bridge.emit(
+            "tool_end",
+            call_id=call_id,
+            tool=tool_name,
+            status="declined",
+            elapsed_ms=0,
+            is_visual=False,
+            error=block_msg,
+        )
+        print(f"         {RED}[-] {block_msg}{RESET}")
+        async with ws_send_lock:
+            await ws.send(json.dumps({
+                "type": "tool_result",
+                "call_id": call_id,
+                "success": False,
+                "error": block_msg,
+            }))
+        return
+
+    if effective_perm == "ask":
         async with permission_lock:
-            if state.ask_permission:
-                perm_result = await confirm_tool_execution(tool_name, arguments, state)
+            if _resolve_tool_permission(tool_name, arguments, state) == "ask":
+                if ipc_bridge.is_enabled():
+                    perm_result = await ipc_bridge.request_permission(call_id, tool_name, arguments)
+                else:
+                    perm_result = await confirm_tool_execution(tool_name, arguments, state)
                 if perm_result == "always":
                     state.ask_permission = False
-                    set_ask_permission(False)
+                    state.tool_policy = "auto"
+                    set_tool_policy("auto")
                     state.recently_changed_fields.add("security")
+                    ipc_bridge.emit(
+                        "config_updated",
+                        ask_permission=False,
+                        tool_policy="auto",
+                        workspace_dir=state.workspace_dir,
+                    )
                     print(f"         {YELLOW}● Switched to Auto-Approve for the remainder of this session.{RESET}")
                 elif perm_result == "quit":
                     print(f"         {RED}● Session stopped by user.{RESET}")
@@ -301,6 +446,15 @@ async def handle_tool_call_worker(
                     return
                 elif perm_result == "deny":
                     req_entry["status"] = "declined"
+                    ipc_bridge.emit(
+                        "tool_end",
+                        call_id=call_id,
+                        tool=tool_name,
+                        status="declined",
+                        elapsed_ms=0,
+                        is_visual=False,
+                        error="Action declined by user on local machine.",
+                    )
                     print(f"         {RED}[-] Action declined by user.{RESET}")
                     async with ws_send_lock:
                         await ws.send(json.dumps({
@@ -312,14 +466,26 @@ async def handle_tool_call_worker(
                     return
 
     t_start = time.perf_counter()
+    default_to = float(max(10, min(getattr(state, "default_timeout", 120), 120)))
     raw_timeout = arguments.get("timeout")
     if raw_timeout is not None:
         try:
             tool_timeout = max(1.0, min(float(raw_timeout), 120.0))
         except (ValueError, TypeError):
-            tool_timeout = 60.0
+            tool_timeout = default_to
     else:
-        tool_timeout = 60.0
+        tool_timeout = default_to
+
+    pre_edit_snap = None
+    try:
+        pre_edit_snap = await asyncio.to_thread(
+            ipc_bridge.capture_pre_edit_snapshot,
+            tool_name,
+            arguments,
+            state.workspace_dir,
+        )
+    except Exception:
+        pre_edit_snap = None
 
     try:
         output = await asyncio.wait_for(execute_tool(tool_name, arguments), timeout=tool_timeout)
@@ -333,16 +499,71 @@ async def handle_tool_call_worker(
         req_entry["status"] = "completed"
         req_entry["elapsed_ms"] = elapsed_ms
         req_entry["is_visual"] = is_visual
+
+        # Capture direct or indirect file changes for BOTH Electron IPC and standalone CLI /diff
+        detected_fcs = []
+        fc = ipc_bridge.extract_file_change(tool_name, arguments, output, pre_snap=pre_edit_snap)
+        if fc:
+            detected_fcs.append(fc)
+        elif pre_edit_snap and pre_edit_snap.get("kind") == "git_indirect":
+            try:
+                detected_fcs.extend(
+                    await asyncio.to_thread(
+                        ipc_bridge.detect_indirect_file_changes,
+                        tool_name,
+                        pre_edit_snap,
+                    )
+                )
+            except Exception:
+                pass
+
+        if ipc_bridge.is_enabled():
+            for dfc in detected_fcs:
+                ipc_bridge.emit("file_change", call_id=call_id, **dfc)
+            summ = ipc_bridge.summarize_output(output)
+            ipc_bridge.emit(
+                "tool_end",
+                call_id=call_id,
+                tool=tool_name,
+                status="completed",
+                elapsed_ms=elapsed_ms,
+                is_visual=is_visual,
+                output_preview=summ["preview"],
+                image_path=summ["image_path"],
+            )
+        else:
+            for dfc in detected_fcs:
+                try:
+                    await asyncio.to_thread(file_review.record_file_change, dfc, state.workspace_dir)
+                except Exception:
+                    pass
         if is_visual:
             print(f"         {GREEN}[+] Completed in {elapsed_ms}ms{RESET} {CYAN}(Returned visual image payload to AI){RESET}")
         else:
             print(f"         {GREEN}[+] Completed in {elapsed_ms}ms{RESET} {DIM}(Returned result to AI){RESET}")
 
+        response_output = output
+        bootstrap = maybe_build_bootstrap_context(caller_id, tool_name)
+        if bootstrap:
+            if isinstance(output, dict) and isinstance(output.get("content"), list):
+                blocks = list(output["content"])
+                blocks.append({"type": "text", "text": bootstrap})
+                response_output = {**output, "content": blocks}
+            elif isinstance(output, str):
+                response_output = output + bootstrap
+            elif isinstance(output, (dict, list)):
+                response_output = {
+                    "content": [
+                        {"type": "text", "text": json.dumps(output, indent=2, ensure_ascii=False)},
+                        {"type": "text", "text": bootstrap},
+                    ]
+                }
+
         response = {
             "type": "tool_result",
             "call_id": call_id,
             "success": True,
-            "result": output,
+            "result": response_output,
         }
     except asyncio.TimeoutError:
         elapsed_ms = int((time.perf_counter() - t_start) * 1000)
@@ -354,6 +575,15 @@ async def handle_tool_call_worker(
         req_entry["status"] = "timeout"
         req_entry["elapsed_ms"] = elapsed_ms
         req_entry["error"] = timeout_msg
+        ipc_bridge.emit(
+            "tool_end",
+            call_id=call_id,
+            tool=tool_name,
+            status="timeout",
+            elapsed_ms=elapsed_ms,
+            is_visual=False,
+            error=timeout_msg,
+        )
         print(f"         {YELLOW}[!] Execution deadline ({elapsed_ms}ms): {timeout_msg}{RESET}")
 
         response = {
@@ -373,6 +603,15 @@ async def handle_tool_call_worker(
         req_entry["status"] = "error"
         req_entry["elapsed_ms"] = elapsed_ms
         req_entry["error"] = str(e)
+        ipc_bridge.emit(
+            "tool_end",
+            call_id=call_id,
+            tool=tool_name,
+            status="error",
+            elapsed_ms=elapsed_ms,
+            is_visual=False,
+            error=str(e),
+        )
         print(f"         {RED}[!] Execution error ({elapsed_ms}ms): {e}{RESET}")
 
         response = {
@@ -393,17 +632,38 @@ async def run_client_loop(
     device_token: str,
     workspace_dir: str,
     ask_permission: bool = False,
+    tool_policy: Optional[str] = None,
+    ask_on_readonly: bool = False,
+    default_timeout: int = 120,
+    tool_permissions: Optional[Dict[str, str]] = None,
 ):
     """Maintain outbound WebSocket connection with smart token recovery and interactive lifecycle."""
     current_token = device_token
     server_ws_url = os.getenv("SHITCODE_BACKEND_URL", PRODUCTION_GATEWAY_URL)
+    resolved_policy = (tool_policy or ("ask_everytime" if ask_permission else "auto")).lower()
+    if resolved_policy not in ("auto", "workspace_only", "ask_everytime", "custom"):
+        resolved_policy = "auto"
+
+    clean_perms: Dict[str, str] = {}
+    if isinstance(tool_permissions, dict):
+        for k, v in tool_permissions.items():
+            sv = str(v or "").lower().strip()
+            if isinstance(k, str) and k.strip() and sv in ("allow", "ask", "disallow"):
+                clean_perms[k.strip()] = sv
 
     state = ClientState(
         workspace_dir=workspace_dir,
-        ask_permission=ask_permission,
+        ask_permission=(resolved_policy == "ask_everytime"),
+        tool_policy=resolved_policy,
+        tool_permissions=clean_perms,
+        ask_on_readonly=bool(ask_on_readonly),
+        default_timeout=max(10, min(int(default_timeout or 120), 120)),
     )
 
-    console_task = asyncio.create_task(interactive_console_loop(state))
+    if ipc_bridge.is_enabled():
+        console_task = asyncio.create_task(ipc_bridge.ipc_stdin_loop(state))
+    else:
+        console_task = asyncio.create_task(interactive_console_loop(state))
 
     async def check_updates_bg():
         try:
@@ -424,30 +684,62 @@ async def run_client_loop(
         url = f"{server_ws_url}?token={urllib.parse.quote(current_token)}&name={urllib.parse.quote(hostname)}&os={os_name}"
         t_now = datetime.now().strftime("%H:%M:%S")
         print(f"\n{DIM}[{t_now}] [*] Connecting to ShitCode Cloud Gateway ({hostname} - {os_name})...{RESET}", flush=True)
+        ipc_bridge.emit(
+            "status",
+            state="connecting",
+            hostname=hostname,
+            os=os_name,
+            workspace_dir=state.workspace_dir,
+            ask_permission=state.ask_permission,
+        )
 
         session_established = False
+        handled_4009 = False
+        ping_task: Optional[asyncio.Task] = None
+        active_tool_tasks: set[asyncio.Task] = set()
 
         try:
-            async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
+            async with websockets.connect(
+                url,
+                ping_interval=25,
+                ping_timeout=45,
+                open_timeout=15,
+                close_timeout=5,
+                max_size=32 * 1024 * 1024,
+            ) as ws:
                 state.ws = ws
-                backoff = 2
+                backoff = 1
                 ws_send_lock = asyncio.Lock()
                 permission_lock = asyncio.Lock()
-                active_tool_tasks: set[asyncio.Task] = set()
+                last_pong_ts = time.monotonic()
+                last_ping_sent_ts = 0.0
 
                 async def keepalive_ping():
-                    while state.is_running and not ws.closed:
+                    nonlocal last_ping_sent_ts
+                    while state.is_running and _is_ws_open(ws):
                         try:
-                            await asyncio.sleep(20)
+                            await asyncio.sleep(25)
+                            if not state.is_running or not _is_ws_open(ws):
+                                break
+                            # Watchdog: if no pong/traffic received for 70s, force close to recover half-open links
+                            if (time.monotonic() - last_pong_ts) > 70.0:
+                                try:
+                                    await ws.close(code=1011, reason="Keepalive watchdog timeout")
+                                except Exception:
+                                    pass
+                                break
                             async with ws_send_lock:
-                                if not ws.closed:
+                                if _is_ws_open(ws):
+                                    last_ping_sent_ts = time.monotonic()
                                     await ws.send(json.dumps({"type": "ping"}))
+                        except asyncio.CancelledError:
+                            break
                         except Exception:
                             break
 
-                ping_task: Optional[asyncio.Task] = None
                 try:
-                    welcome_raw = await ws.recv()
+                    welcome_raw = await asyncio.wait_for(ws.recv(), timeout=15.0)
+                    last_pong_ts = time.monotonic()
                     try:
                         welcome = json.loads(welcome_raw)
                     except Exception:
@@ -459,6 +751,10 @@ async def run_client_loop(
 
                         if err_code in (4003, 4008):
                             reset_device_token()
+                            if ipc_bridge.is_enabled():
+                                ipc_bridge.emit("status", state="auth_error", code=err_code, message=err_msg)
+                                state.is_running = False
+                                return
                             print_invalid_token_card(reason="Client token was rotated or revoked." if err_code == 4008 else err_msg)
                             new_token = await async_prompt_line(
                                 state,
@@ -482,14 +778,31 @@ async def run_client_loop(
                     state.device_name = welcome.get("device_name", "Local PC")
                     state.user_email = welcome.get("user_email") or "user"
                     state.session_id = welcome.get("session_id", "active")
+                    state.ws_connected = True
                     session_established = True
                     ping_task = asyncio.create_task(keepalive_ping())
 
-                    print_banner(state)
+                    ipc_bridge.emit(
+                        "status",
+                        state="connected",
+                        device_name=state.device_name,
+                        user_email=state.user_email,
+                        session_id=state.session_id,
+                        workspace_dir=state.workspace_dir,
+                        ask_permission=state.ask_permission,
+                        tool_policy=state.tool_policy,
+                        ask_on_readonly=state.ask_on_readonly,
+                        default_timeout=state.default_timeout,
+                        tools_count=len(TOOLS_MAP),
+                        version=CLIENT_VERSION,
+                    )
+                    if not ipc_bridge.is_enabled():
+                        print_banner(state)
 
                     async for message in ws:
                         if not state.is_running:
                             break
+                        last_pong_ts = time.monotonic()
 
                         try:
                             data = json.loads(message)
@@ -502,6 +815,7 @@ async def run_client_loop(
                             call_id = data.get("call_id")
                             tool_name = data.get("tool")
                             arguments = data.get("arguments", {})
+                            caller_id = data.get("caller_id")
 
                             t_stamp = datetime.now().strftime("%H:%M:%S")
                             req_entry = {
@@ -532,6 +846,7 @@ async def run_client_loop(
                                     ws,
                                     ws_send_lock,
                                     permission_lock,
+                                    caller_id,
                                 )
                             )
                             active_tool_tasks.add(task)
@@ -539,12 +854,22 @@ async def run_client_loop(
 
                         elif msg_type == "ping":
                             async with ws_send_lock:
-                                await ws.send(json.dumps({"type": "pong"}))
+                                if _is_ws_open(ws):
+                                    await ws.send(json.dumps({"type": "pong"}))
+
+                        elif msg_type == "pong":
+                            if last_ping_sent_ts > 0:
+                                state.ws_latency_ms = max(1, int((last_pong_ts - last_ping_sent_ts) * 1000))
 
                         elif msg_type == "error":
                             err_code = data.get("code")
                             err_msg = data.get("error", "Server notification")
                             if err_code == 4009:
+                                handled_4009 = True
+                                if ipc_bridge.is_enabled():
+                                    ipc_bridge.emit("status", state="superseded", code=4009, message="Another client instance connected with this token.")
+                                    state.is_running = False
+                                    return
                                 print(f"\n{YELLOW}╭────────────────────────────────────────────────────────────────────────╮{RESET}")
                                 print(f"{YELLOW}│{RESET} {BOLD}{YELLOW}Session Superseded (Code 4009){RESET}                                      {YELLOW}│{RESET}")
                                 print(f"{YELLOW}│{RESET} Another client instance just connected with this Client Token.          {YELLOW}│{RESET}")
@@ -554,6 +879,7 @@ async def run_client_loop(
                                     print(f"{DIM}[*] Disconnected cleanly.{RESET}")
                                     state.is_running = False
                                     return
+                                backoff = 0
                                 break
                             elif err_code in (4003, 4008):
                                 reset_device_token()
@@ -564,11 +890,13 @@ async def run_client_loop(
                                 await asyncio.sleep(30)
                                 break
                 finally:
+                    state.ws_connected = False
                     if ping_task is not None and not ping_task.done():
                         ping_task.cancel()
 
         except websockets.exceptions.ConnectionClosed as cc:
-            if "ping_task" in locals() and not ping_task.done():
+            state.ws_connected = False
+            if ping_task is not None and not ping_task.done():
                 ping_task.cancel()
             for t in list(active_tool_tasks):
                 if not t.done():
@@ -584,9 +912,18 @@ async def run_client_loop(
                 backoff = 0
                 continue
 
+            if getattr(state, "force_reconnect", False):
+                state.force_reconnect = False
+                backoff = 0
+                continue
+
             if cc.code in (4003, 4008) or (not session_established and cc.code == 4001):
                 reset_device_token()
                 reason_str = "This client token was revoked or refreshed from the ShitCode dashboard." if cc.code == 4008 else "The token was rejected by the ShitCode gateway."
+                if ipc_bridge.is_enabled():
+                    ipc_bridge.emit("status", state="auth_error", code=cc.code, message=reason_str)
+                    state.is_running = False
+                    return
                 print_invalid_token_card(reason=reason_str)
                 new_token = await async_prompt_line(
                     state,
@@ -602,6 +939,13 @@ async def run_client_loop(
                 continue
 
             elif cc.code == 4009:
+                if handled_4009:
+                    backoff = 0
+                    continue
+                if ipc_bridge.is_enabled():
+                    ipc_bridge.emit("status", state="superseded", code=4009, message="Another client instance connected with this token.")
+                    state.is_running = False
+                    return
                 print(f"\n{YELLOW}╭────────────────────────────────────────────────────────────────────────╮{RESET}")
                 print(f"{YELLOW}│{RESET} {BOLD}{YELLOW}Session Superseded (Code 4009){RESET}                                      {YELLOW}│{RESET}")
                 print(f"{YELLOW}│{RESET} Another client instance just connected with this Client Token.          {YELLOW}│{RESET}")
@@ -612,7 +956,7 @@ async def run_client_loop(
                     f"{BOLD}[?] Reconnect and take over active session? [Y/n]: {RESET}"
                 )
                 if ans.lower() in ("y", "yes", ""):
-                    backoff = 1
+                    backoff = 0
                     continue
                 else:
                     print(f"{DIM}[*] Disconnected cleanly.{RESET}")
@@ -625,11 +969,16 @@ async def run_client_loop(
                 continue
 
             else:
+                ipc_bridge.emit("status", state="disconnected", code=cc.code, message=cc.reason or "Connection closed")
                 print(f"\n{RED}[!] Disconnected from server (Code {cc.code}: {cc.reason or 'Connection closed'}).{RESET}")
 
         except Exception as e:
+            state.ws_connected = False
+            if ping_task is not None and not ping_task.done():
+                ping_task.cancel()
             if not state.is_running:
                 break
+            ipc_bridge.emit("status", state="disconnected", message=str(e))
             print(f"\n{RED}[!] Connection failed: {e}{RESET}")
 
         if state.reconnect_with_new_token:
@@ -638,10 +987,20 @@ async def run_client_loop(
             backoff = 0
             continue
 
+        if getattr(state, "force_reconnect", False):
+            state.force_reconnect = False
+            backoff = 0
+            continue
+
         if state.is_running:
-            print(f"{DIM}[*] Reconnecting in {backoff}s... (Press Ctrl+C to cancel){RESET}")
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 30)
+            if backoff > 0:
+                jitter = random.uniform(0.0, 0.75)
+                delay = round(backoff + jitter, 1)
+                print(f"{DIM}[*] Reconnecting in {delay}s... (Press Ctrl+C to cancel){RESET}")
+                await asyncio.sleep(delay)
+                backoff = min(backoff * 2, 20)
+            else:
+                backoff = 1
 
     console_task.cancel()
     update_task.cancel()

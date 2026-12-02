@@ -47,7 +47,13 @@ class ClientState:
     session_id: str = "initializing"
     workspace_dir: str = "."
     ask_permission: bool = False
+    tool_policy: str = "auto"  # auto | workspace_only | ask_everytime
+    tool_permissions: Dict[str, str] = field(default_factory=dict)
+    ask_on_readonly: bool = False
+    default_timeout: int = 120
     is_running: bool = True
+    ws_connected: bool = False
+    ws_latency_ms: Optional[int] = None
     start_time: float = field(default_factory=time.time)
     ws: Optional[Any] = None
     is_prompting_permission: bool = False
@@ -56,7 +62,9 @@ class ClientState:
     recently_changed_fields: set[str] = field(default_factory=set)
     active_prompt: Optional[str] = None
     pending_workspace_target: Optional[str] = None
+    pending_diff_action: Optional[Dict[str, Any]] = None
     reconnect_with_new_token: Optional[str] = None
+    force_reconnect: bool = False
     newer_version_available: Optional[str] = None
     expanded_request_view: bool = False
     last_ai_request: Optional[Dict[str, Any]] = None

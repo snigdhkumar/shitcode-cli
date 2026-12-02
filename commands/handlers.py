@@ -9,10 +9,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from core.config import is_internal_client_path, load_config
+from core.config import is_internal_client_path, load_config, save_config, set_tool_policy
+from core import file_review
+from core.session_state import read_session_context
 from core.terminal_io import clear_screen
 from core.updater import execute_update_routine
 from ui.theme import AMBER, BOLD, CYAN, DIM, GREEN, ORANGE, RED, RESET, YELLOW
+from ui.tui import SLASH_COMMANDS, format_policy_label, render_diff_file_list, render_file_hunks
 from ui.views import print_banner
 
 
@@ -49,29 +52,16 @@ def _run_update_routine(skip_prompt: bool = True) -> bool:
 
 
 def handle_interactive_help():
-    """Print available interactive terminal commands."""
-    print(f"""
-{ORANGE}╭─ Interactive Terminal Commands ────────────────────────────────────────╮{RESET}
-{ORANGE}│{RESET}  {BOLD}update [-y]{RESET}      {DIM}Update ShitCode CLI to the latest version via Git    {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}workspace <path>{RESET} {DIM}Switch project folder live without restarting        {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}perm{RESET}             {DIM}Toggle between Auto-Approve & Interactive Approval    {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}expand / Ctrl+O{RESET}  {DIM}Toggle Enlarged/Compact AI request details            {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}browser <cmd>{RESET}    {DIM}Browser automation (open, close, status, install)    {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}status{RESET}           {DIM}View live connection uptime, session ID, & ping      {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}tools{RESET}            {DIM}List all available tools & dynamic descriptions       {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}clear{RESET}            {DIM}Clear console screen and re-render status banner      {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}token{RESET}            {DIM}View masked active device token                       {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}reset / reset token{RESET} {DIM}Reset active device token & configure a new device {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}help / ?{RESET}         {DIM}Show this cheat sheet                                 {RESET}{ORANGE}│{RESET}
-{ORANGE}│{RESET}  {BOLD}quit / exit{RESET}      {DIM}Safely disconnect and exit client                     {RESET}{ORANGE}│{RESET}
-{ORANGE}╰────────────────────────────────────────────────────────────────────────╯{RESET}
-  {DIM}Type any command above, or press ESC (or 'clear') to return to banner.{RESET}
-  {DIM}Tip: You can also update the token directly in config.json inside the client folder.{RESET}
-""")
+    """Print available Antigravity-style slash commands."""
+    print(f"\n{ORANGE}╭─ ShitCode CLI Slash Commands ──────────────────────────────────────────╮{RESET}")
+    for cmd, desc in SLASH_COMMANDS:
+        print(f"{ORANGE}│{RESET}  {BOLD}{cmd:<14}{RESET} {DIM}{desc[:54]:<54}{RESET} {ORANGE}│{RESET}")
+    print(f"{ORANGE}╰────────────────────────────────────────────────────────────────────────╯{RESET}")
+    print(f"  {DIM}Type {BOLD}/{RESET}{DIM} for live autocomplete · {BOLD}Ctrl+O{RESET}{DIM} expand output · {BOLD}ESC{RESET}{DIM} restore banner.{RESET}\n")
 
 
 def handle_interactive_status(state: Any, tools_map: Optional[Dict[str, Any]] = None):
-    """Display connection status, uptime, session info."""
+    """Display connection status, latency, uptime, policy, pending files & session info."""
     active_tools = _get_tools_map(tools_map)
     uptime_sec = int(time.time() - getattr(state, "start_time", time.time()))
     mins, secs = divmod(uptime_sec, 60)
@@ -81,21 +71,168 @@ def handle_interactive_status(state: Any, tools_map: Optional[Dict[str, Any]] = 
     device_name = getattr(state, "device_name", "Local PC")
     session_id = getattr(state, "session_id", "unknown")
     workspace_dir = getattr(state, "workspace_dir", ".")
-    ask_perm = getattr(state, "ask_permission", False)
-    req_view = "Enlarged (Ctrl+O)" if getattr(state, "expanded_request_view", False) else "Compact (Ctrl+O to enlarge)"
+    policy_str = format_policy_label(getattr(state, "tool_policy", "auto"))
+    lat = getattr(state, "ws_latency_ms", None)
+    lat_str = f"{lat}ms" if lat is not None else "measuring..."
+    pending_cnt = len(file_review.list_pending_changes(workspace_dir))
+    req_view = "Enlarged (Ctrl+O)" if getattr(state, "expanded_request_view", False) else "Compact (Ctrl+O)"
 
     print(f"""
 {CYAN}╭─ Client Status ────────────────────────────────────────────────────────╮{RESET}
-{CYAN}│{RESET}  ● Status:     {GREEN}ONLINE{RESET} {DIM}(Authenticated as "{auth_email}" '{device_name}'){RESET}
-{CYAN}│{RESET}  Session ID:   {session_id:<55}{CYAN}│{RESET}
-{CYAN}│{RESET}  Workspace:    {workspace_dir:<55}{CYAN}│{RESET}
-{CYAN}│{RESET}  Security:     {"Interactive Approval" if ask_perm else "Auto-Approve":<55}{CYAN}│{RESET}
-{CYAN}│{RESET}  Request View: {req_view:<55}{CYAN}│{RESET}
-{CYAN}│{RESET}  Uptime:       {uptime_str:<55}{CYAN}│{RESET}
-{CYAN}│{RESET}  Active Tools: {len(active_tools):<55}{CYAN}│{RESET}
+{CYAN}│{RESET}  ● Status:      {GREEN}ONLINE{RESET} {DIM}(Authenticated as "{auth_email}" '{device_name}'){RESET}
+{CYAN}│{RESET}  Latency:       {lat_str:<54}{CYAN}│{RESET}
+{CYAN}│{RESET}  Session ID:    {session_id:<54}{CYAN}│{RESET}
+{CYAN}│{RESET}  Workspace:     {workspace_dir:<54}{CYAN}│{RESET}
+{CYAN}│{RESET}  Tool Policy:   {policy_str:<54}{CYAN}│{RESET}
+{CYAN}│{RESET}  Pending Files: {str(pending_cnt) + ' file(s) (/diff to review)':<54}{CYAN}│{RESET}
+{CYAN}│{RESET}  Request View:  {req_view:<54}{CYAN}│{RESET}
+{CYAN}│{RESET}  Uptime:        {uptime_str:<54}{CYAN}│{RESET}
+{CYAN}│{RESET}  Active Tools:  {len(active_tools):<54}{CYAN}│{RESET}
 {CYAN}╰────────────────────────────────────────────────────────────────────────╯{RESET}
-  {DIM}Type any command, or press ESC (or 'clear') to return to banner.{RESET}
+  {DIM}Type {BOLD}/diff{RESET}{DIM}, {BOLD}/permissions{RESET}{DIM}, {BOLD}/context{RESET}{DIM}, or press ESC to restore banner.{RESET}
 """)
+
+
+def handle_interactive_diff(arg: str, state: Any):
+    """Handle /diff subcommands: list, inspect <n>, accept <n|all> [hunk], reject <n|all> [hunk]."""
+    ws_dir = getattr(state, "workspace_dir", ".")
+    pending = file_review.list_pending_changes(ws_dir)
+    tokens = arg.strip().split()
+
+    if not tokens:
+        render_diff_file_list(pending)
+        return
+
+    sub = tokens[0].lower()
+    if sub.isdigit():
+        idx = int(sub)
+        if idx < 1 or idx > len(pending):
+            print(f"\n  {RED}[!] Invalid file number '{idx}'. Run /diff to see pending files.{RESET}\n")
+            return
+        render_file_hunks(pending[idx - 1], idx)
+        return
+
+    if sub in ("accept", "a"):
+        if len(tokens) < 2:
+            print(f"\n  {YELLOW}Usage: /diff accept <file_num|all> [hunk_num]{RESET}\n")
+            return
+        target = tokens[1].lower()
+        if target == "all":
+            res = file_review.review_all_file_changes("accept", ws_dir)
+            print(f"\n  {GREEN}[+] Accepted {res.get('processed', 0)} pending file change(s).{RESET}\n")
+            return
+        if not target.isdigit():
+            print(f"\n  {RED}[!] Specify a file number or 'all'.{RESET}\n")
+            return
+        idx = int(target)
+        if idx < 1 or idx > len(pending):
+            print(f"\n  {RED}[!] Invalid file number '{idx}'.{RESET}\n")
+            return
+        hunk_idx = (int(tokens[2]) - 1) if (len(tokens) >= 3 and tokens[2].isdigit()) else None
+        res = file_review.review_file_change(pending[idx - 1]["path"], "accept", hunk_idx, ws_dir)
+        if res.get("ok"):
+            lbl = f"hunk #{hunk_idx + 1} in {Path(pending[idx - 1]['path']).name}" if hunk_idx is not None else Path(pending[idx - 1]["path"]).name
+            print(f"\n  {GREEN}[+] Accepted {lbl}.{RESET}\n")
+        else:
+            print(f"\n  {RED}[!] {res.get('error', 'Failed to accept.')}{RESET}\n")
+        return
+
+    if sub in ("reject", "r"):
+        if len(tokens) < 2:
+            print(f"\n  {YELLOW}Usage: /diff reject <file_num|all> [hunk_num]{RESET}\n")
+            return
+        target = tokens[1].lower()
+        if target == "all":
+            if not pending:
+                print(f"\n  {DIM}No pending file changes to reject.{RESET}\n")
+                return
+            state.pending_diff_action = {"kind": "all", "count": len(pending)}
+            state.active_prompt = "confirm_diff_reject"
+            print(f"\n{BOLD}{RED}[?] Confirm rejecting and reverting ALL {len(pending)} pending file(s)? [y/N]: {RESET}", end="", flush=True)
+            return
+        if not target.isdigit():
+            print(f"\n  {RED}[!] Specify a file number or 'all'.{RESET}\n")
+            return
+        idx = int(target)
+        if idx < 1 or idx > len(pending):
+            print(f"\n  {RED}[!] Invalid file number '{idx}'.{RESET}\n")
+            return
+        hunk_idx = (int(tokens[2]) - 1) if (len(tokens) >= 3 and tokens[2].isdigit()) else None
+        fname = Path(pending[idx - 1]["path"]).name
+        state.pending_diff_action = {
+            "kind": "hunk" if hunk_idx is not None else "file",
+            "file_path": pending[idx - 1]["path"],
+            "file_name": fname,
+            "hunk_index": hunk_idx,
+        }
+        state.active_prompt = "confirm_diff_reject"
+        desc = f"hunk #{hunk_idx + 1} in '{fname}'" if hunk_idx is not None else f"all AI changes in '{fname}'"
+        print(f"\n{BOLD}{RED}[?] Confirm rejecting & reverting {desc}? [y/N]: {RESET}", end="", flush=True)
+        return
+
+    print(f"\n  {YELLOW}Usage: /diff | /diff <n> | /diff accept <n|all> [hunk] | /diff reject <n|all> [hunk]{RESET}\n")
+
+
+def handle_interactive_permissions(arg: str, state: Any):
+    """Handle /permissions [auto|workspace_only|ask_everytime|custom] or /permissions <tool> <allow|ask|disallow|reset>."""
+    tokens = arg.strip().split()
+    if not tokens:
+        pol = getattr(state, "tool_policy", "auto")
+        overrides = getattr(state, "tool_permissions", None) or {}
+        print(f"\n{ORANGE}╭─ Tool Permissions ─────────────────────────────────────────────────────╮{RESET}")
+        print(f"  Active Policy: {BOLD}{format_policy_label(pol)}{RESET} {DIM}({pol}){RESET}")
+        if overrides:
+            print(f"  Custom Overrides ({len(overrides)}):")
+            for k, v in sorted(overrides.items()):
+                col = GREEN if v == "allow" else (RED if v == "disallow" else YELLOW)
+                print(f"    - {CYAN}{k:<20}{RESET} -> {col}{v}{RESET}")
+        else:
+            print(f"  {DIM}No per-tool overrides configured.{RESET}")
+        print(f"{ORANGE}╰────────────────────────────────────────────────────────────────────────╯{RESET}")
+        print(f"  {DIM}Switch policy: {BOLD}/permissions auto | workspace_only | ask_everytime | custom{RESET}")
+        print(f"  {DIM}Per-tool rule: {BOLD}/permissions <tool_name> <allow|ask|disallow|reset>{RESET}\n")
+        return
+
+    first = tokens[0].lower()
+    if first in ("auto", "workspace_only", "ask_everytime", "custom") and len(tokens) == 1:
+        clean = set_tool_policy(first)
+        state.tool_policy = clean
+        state.ask_permission = (clean == "ask_everytime")
+        state.recently_changed_fields.add("security")
+        print(f"\n  {GREEN}[+] Tool Policy updated to: {format_policy_label(clean)} ({clean}){RESET}\n")
+        return
+
+    if len(tokens) >= 2:
+        tool_name = tokens[0].strip()
+        decision = tokens[1].strip().lower()
+        if decision not in ("allow", "ask", "disallow", "reset"):
+            print(f"\n  {RED}[!] Invalid decision '{decision}'. Use: allow | ask | disallow | reset{RESET}\n")
+            return
+        cfg = load_config()
+        perms = dict(cfg.get("tool_permissions") or {})
+        if decision == "reset":
+            perms.pop(tool_name, None)
+        else:
+            perms[tool_name] = decision
+        cfg["tool_permissions"] = perms
+        save_config(cfg)
+        state.tool_permissions = perms
+        print(f"\n  {GREEN}[+] Tool '{tool_name}' rule set to '{decision}'.{RESET}\n")
+        return
+
+    print(f"\n  {YELLOW}Usage: /permissions [auto|workspace_only|ask_everytime|custom] or /permissions <tool> <allow|ask|disallow|reset>{RESET}\n")
+
+
+def handle_interactive_context():
+    """Display active workspace CONTEXT.md and HISTORY.md."""
+    data = read_session_context()
+    print(f"\n{CYAN}╭─ Active Workspace Context ({data.get('workspace_dir', '.')}) ───────────────────────╮{RESET}")
+    print(f"{BOLD}CONTEXT.md ({data.get('context_chars', 0)} chars):{RESET}")
+    print(data.get("context_md", "(Empty)"))
+    print(f"{DIM}──────────────────────────────────────────────────────────────────────────{RESET}")
+    print(f"{BOLD}HISTORY.md:{RESET}")
+    print(data.get("history_md", "(Empty)"))
+    print()
 
 
 def handle_interactive_tools(tools_map: Optional[Dict[str, Any]] = None):
@@ -272,6 +409,22 @@ def process_command(cmd_raw: str, state: Any, tools_map: Optional[Dict[str, Any]
             state.last_ai_request = None
         clear_screen()
         print_banner(state, tools_map=tools_map)
+
+    elif action in ("diff", "/diff", "files", "/files"):
+        handle_interactive_diff(arg, state)
+
+    elif action in ("permissions", "/permissions", "policy", "/policy"):
+        handle_interactive_permissions(arg, state)
+
+    elif action in ("context", "/context"):
+        handle_interactive_context()
+
+    elif action in ("reconnect", "/reconnect"):
+        print(f"\n  {CYAN}[*] Reconnecting to ShitCode Cloud Gateway...{RESET}\n")
+        state.force_reconnect = True
+        ws = getattr(state, "ws", None)
+        if ws:
+            asyncio.create_task(ws.close())
 
     elif action in ("perm", "permission", "/perm"):
         new_perm = not getattr(state, "ask_permission", False)

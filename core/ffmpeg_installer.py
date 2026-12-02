@@ -18,7 +18,7 @@ FFMPEG_DIR = BIN_DIR / "ffmpeg"
 
 
 def get_existing_ffmpeg_path() -> Optional[str]:
-    """Check if FFmpeg executable exists on system PATH, local CLI bin, or imageio-ffmpeg."""
+    """Check if FFmpeg executable exists on system PATH, Playwright .browsers, local CLI bin, or imageio-ffmpeg."""
     # 1. System PATH
     sys_path = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
     if sys_path:
@@ -29,7 +29,20 @@ def get_existing_ffmpeg_path() -> Optional[str]:
     if bin_exe.is_file() and os.access(str(bin_exe), os.X_OK):
         return str(bin_exe)
 
-    # 3. imageio-ffmpeg Python wheel package
+    # 3. Playwright's bundled static FFmpeg inside .browsers/ffmpeg-*/ (zero extra download!)
+    try:
+        from core.browser_installer import get_playwright_browsers_dir
+        bdir = get_playwright_browsers_dir()
+        if bdir.exists():
+            patterns = ("ffmpeg-*/ffmpeg-win64.exe", "ffmpeg-*/**/ffmpeg*.exe") if sys.platform == "win32" else ("ffmpeg-*/ffmpeg-linux*", "ffmpeg-*/**/ffmpeg")
+            for pat in patterns:
+                for cand in sorted(bdir.glob(pat), reverse=True):
+                    if cand.is_file() and os.access(str(cand), os.X_OK):
+                        return str(cand)
+    except Exception:
+        pass
+
+    # 4. imageio-ffmpeg Python wheel package (if already installed)
     try:
         import imageio_ffmpeg
         pkg_exe = imageio_ffmpeg.get_ffmpeg_exe()
