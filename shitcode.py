@@ -63,6 +63,7 @@ from core.updater import (
     UPDATE_CHECK_URL,
     auto_update_if_needed,
     check_for_updates_sync,
+    consume_post_update_notice,
     execute_update_routine,
     is_newer_version,
     load_client_version,
@@ -219,6 +220,8 @@ def main():
         except KeyboardInterrupt:
             pass
         return
+
+    consume_post_update_notice()
 
     if not args.no_auto_update:
         if auto_update_if_needed():

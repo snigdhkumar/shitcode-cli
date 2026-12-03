@@ -96,22 +96,46 @@ def check_for_updates_sync(current_version: Optional[str] = None) -> Optional[st
     return None
 
 
+def _render_progress_bar(received: int, total: int, label: str = "Downloading Update") -> None:
+    """Render a compact single-line terminal progress bar."""
+    bar_width = 24
+    if total > 0:
+        pct = min(100, int((received / total) * 100))
+        filled = int((pct / 100) * bar_width)
+        bar = "█" * filled + "░" * (bar_width - filled)
+        sys.stdout.write(f"\r[*] {label} [{bar}] {pct:3d}%")
+    else:
+        kb = received // 1024
+        sys.stdout.write(f"\r[*] {label} ({kb} KB)...")
+    sys.stdout.flush()
+
+
 def _update_via_github_zip(base_dir: Path, quiet: bool = False) -> bool:
     """Download latest main branch archive from GitHub and overlay updated source files safely."""
     tmp_root = Path(tempfile.mkdtemp(prefix="shitcode_zip_update_"))
     try:
         zip_path = tmp_root / "main.zip"
-        if not quiet:
-            print(f"[*] Step 1/3: Downloading latest ShitCode CLI from GitHub...")
         req = urllib.request.Request(
             GITHUB_ZIP_URL,
             headers={"User-Agent": f"ShitCode-CLI/{CLIENT_VERSION}"}
         )
         with urllib.request.urlopen(req, timeout=25) as resp, open(zip_path, "wb") as out_f:
-            shutil.copyfileobj(resp, out_f)
+            total = int(resp.headers.get("Content-Length") or 0)
+            received = 0
+            while True:
+                chunk = resp.read(16384)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+                received += len(chunk)
+                if not quiet:
+                    _render_progress_bar(received, total, "Downloading Update")
+        if not quiet:
+            _render_progress_bar(100, 100, "Downloading Update")
+            print("", flush=True)
 
         if not quiet:
-            print(f"[*] Step 2/3: Applying update safely (preserving config, skills & runtime)...")
+            print(f"[*] Applying update safely (preserving config, skills & runtime)...")
         extract_dir = tmp_root / "extracted"
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(extract_dir)
@@ -365,6 +389,37 @@ def execute_update_routine(
     return True
 
 
+def consume_post_update_notice(root_dir: Optional[Path] = None) -> None:
+    """If the CLI was just updated on the previous launch, show a one-time changelog notice."""
+    base_dir = root_dir or ROOT_DIR
+    marker = base_dir / ".just_updated"
+    if not marker.is_file():
+        return
+    ver = load_client_version(base_dir)
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version"):
+            ver = str(data["version"]).strip()
+    except Exception:
+        pass
+    try:
+        marker.unlink(missing_ok=True)
+    except Exception:
+        pass
+    print(f"\n{BOLD}{GREEN}[✓] Update finished! Now running ShitCode CLI v{ver}.{RESET}", flush=True)
+    print(f"{CYAN}    Check out what's new: https://shitcode.in/changelog/{RESET}\n", flush=True)
+
+
+def _write_post_update_marker(base_dir: Path, version: str) -> None:
+    try:
+        (base_dir / ".just_updated").write_text(
+            json.dumps({"version": version}),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
 def auto_update_if_needed(root_dir: Optional[Path] = None) -> bool:
     """Check GitHub for a newer CLI release on startup and auto-update seamlessly.
 
@@ -382,13 +437,14 @@ def auto_update_if_needed(root_dir: Optional[Path] = None) -> bool:
     if not remote_ver:
         return False
 
-    print(f"\n{GREEN}[*] New ShitCode CLI update found (v{cur_ver} -> v{remote_ver}). Updating automatically from GitHub...{RESET}", flush=True)
+    print(f"\n{GREEN}[*] Downloading Update (v{cur_ver} -> v{remote_ver})...{RESET}", flush=True)
     ok = execute_update_routine(root_dir=base_dir, skip_prompt=True, quiet=False)
     if ok:
         os.environ["SHITCODE_ALREADY_AUTO_UPDATED"] = "1"
         new_ver = load_client_version(base_dir)
-        print(f"\n{BOLD}{GREEN}[✓] Updated to v{new_ver}! Please restart ShitCode CLI to use the new version.{RESET}", flush=True)
-        print(f"{CYAN}    See what changed: https://shitcode.in/changelog/{RESET}\n", flush=True)
+        _write_post_update_marker(base_dir, new_ver)
+        print(f"\n{BOLD}{GREEN}[✓] Update ready (v{new_ver})! Please restart ShitCode CLI to apply.{RESET}", flush=True)
+        print(f"{CYAN}    Check out the changelog: https://shitcode.in/changelog/{RESET}\n", flush=True)
         return True
     print(f"{YELLOW}[!] Auto-update skipped; continuing with v{cur_ver}.{RESET}\n", flush=True)
     return False
