@@ -53,7 +53,10 @@ class ClientState:
     default_timeout: int = 120
     is_running: bool = True
     ws_connected: bool = False
+    ws_status: str = "connecting"  # connecting | connected | disconnected | reconnecting | auth_error | superseded
+    ws_disconnect_reason: str = ""
     ws_latency_ms: Optional[int] = None
+    active_tool_tasks: Dict[str, asyncio.Task] = field(default_factory=dict)
     start_time: float = field(default_factory=time.time)
     ws: Optional[Any] = None
     is_prompting_permission: bool = False

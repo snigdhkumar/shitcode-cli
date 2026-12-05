@@ -1,7 +1,7 @@
 @echo off
 setlocal enabledelayedexpansion
 title ShitCode Local Client Agent
-cd /d "%~dp0"
+set "SHITCODE_CALLER_CWD=%CD%"
 
 set "CLI_DIR=%~dp0"
 if "%CLI_DIR:~-1%"=="\" set "CLI_DIR=%CLI_DIR:~0,-1%"
@@ -28,7 +28,7 @@ REM 1. Download & extract isolated Python 3.12 runtime if missing (single source
 if not exist "%PY_EXE%" (
     echo.
     echo [ShitCode] First-time setup: preparing isolated Python 3.12 runtime ^(%PLAT_KEY%^)...
-    echo [ShitCode] Target: %PY_DIR% ^(zero system-wide Python install required^)
+    echo [ShitCode] Target: %PY_DIR%
 
     for /f "usebackq tokens=1,2 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$m = Get-Content -Raw '%MANIFEST_FILE%' | ConvertFrom-Json; $p = $m.platforms.'%PLAT_KEY%'; Write-Output ($p.url + '|' + $p.sha256)"`) do (
         set "PY_URL=%%A"

@@ -361,6 +361,19 @@ async def ipc_stdin_loop(state: Any) -> None:
         cmd = msg.get("cmd")
         if cmd == "permission_response":
             _resolve_permission(str(msg.get("call_id", "")), str(msg.get("decision", "deny")))
+        elif cmd == "cancel_tool":
+            cid = str(msg.get("call_id") or "").strip()
+            if cid:
+                _resolve_permission(cid, "cancel")
+                tasks_map = getattr(state, "active_tool_tasks", None)
+                if isinstance(tasks_map, dict):
+                    t = tasks_map.get(cid)
+                    if t and not t.done():
+                        t.cancel()
+        elif cmd == "inject_context_next":
+            from core.session_state import arm_context_injection
+            armed = arm_context_injection(bool(msg.get("armed", True)))
+            emit("context_injection_armed", armed=armed)
         elif cmd == "set_ask_permission":
             enabled = bool(msg.get("enabled", False))
             state.ask_permission = enabled

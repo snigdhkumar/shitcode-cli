@@ -29,6 +29,7 @@ GITHUB_ZIP_URL = f"{GITHUB_REPO_URL}/archive/refs/heads/main.zip"
 # Paths that must NEVER be overwritten or deleted during an update
 PROTECTED_TOP_NAMES = {
     ".git",
+    ".shitcode",
     "config.json",
     ".env",
     "skills",
@@ -38,6 +39,7 @@ PROTECTED_TOP_NAMES = {
     "logs",
     "reports",
     "screenshots",
+    "bin",
     ".bin",
     "temp",
     ".temp",
@@ -46,17 +48,17 @@ PROTECTED_TOP_NAMES = {
 
 
 def load_client_version(root_dir: Optional[Path] = None) -> str:
-    """Load client version from version.json or fallback to 1.7.0."""
+    """Load client version from version.json or fallback to 1.8.0."""
     base_dir = root_dir or ROOT_DIR
     try:
         v_file = base_dir / "version.json"
         if v_file.is_file():
             with open(v_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return str(data.get("version", "1.7.0")).strip()
+                return str(data.get("version", "1.8.0")).strip()
     except Exception:
         pass
-    return "1.7.0"
+    return "1.8.0"
 
 
 CLIENT_VERSION = load_client_version()

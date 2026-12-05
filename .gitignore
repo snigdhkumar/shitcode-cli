@@ -35,3 +35,6 @@ temp/
 
 # Downloaded isolated runtime
 resources/
+
+# Local standalone CLI workspace context & snapshots
+.shitcode/

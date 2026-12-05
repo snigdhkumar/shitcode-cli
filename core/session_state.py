@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 MAX_CONTEXT_CHARS = 0
 MAX_HISTORY_CHARS = 0
 _AUTO_BOOTSTRAP_ENABLED = True
+_FORCE_INJECT_NEXT = False
 
 _LOCK = threading.Lock()
 _ACTIVE_SESSION_ID: Optional[str] = None
@@ -107,13 +108,16 @@ def _resolve_session_dir() -> Path:
             _ACTIVE_SESSION_DIR.mkdir(parents=True, exist_ok=True)
             return _ACTIVE_SESSION_DIR
         ws = _ACTIVE_WORKSPACE_DIR or os.getcwd()
-    # Standalone CLI fallback: workspace-keyed folder under ~/.shitcode/workspaces/<hash>/
-    # so git status in the user's project stays 100% clean.
+    # Standalone CLI fallback: workspace-keyed folder inside the shitcode-cli folder
+    # (<shitcode-cli>/.shitcode/workspaces/<hash>/) so git status in the user's project
+    # stays 100% clean and all CLI state stays self-contained inside shitcode-cli.
     norm_ws = str(Path(ws).resolve())
     if os.name == "nt":
         norm_ws = norm_ws.lower()
     ws_hash = hashlib.sha1(norm_ws.encode("utf-8")).hexdigest()[:12]
-    fallback = Path.home() / ".shitcode" / "workspaces" / ws_hash
+    cli_root = Path(__file__).resolve().parent.parent
+    data_root = Path(os.environ.get("SHITCODE_DATA_DIR", str(cli_root))).resolve()
+    fallback = data_root / ".shitcode" / "workspaces" / ws_hash
     fallback.mkdir(parents=True, exist_ok=True)
     return fallback
 
@@ -244,23 +248,49 @@ def replace_session_context(content: str) -> Dict[str, Any]:
     }
 
 
-def maybe_build_bootstrap_context(caller_id: Optional[str], tool_name: str) -> Optional[str]:
-    """Detect AI client/provider switches (desktop or mobile) via caller_id.
-    On change, return a compact <active_session_context> block once so the new AI
-    immediately inherits the active workspace, CONTEXT.md, and HISTORY.md.
-    """
-    global _LAST_CALLER_ID
-    if not caller_id:
-        return None
+def arm_context_injection(armed: bool = True) -> bool:
+    """Arm or disarm one-shot context & history injection on the very next tool call."""
+    global _FORCE_INJECT_NEXT
     with _LOCK:
-        if not _AUTO_BOOTSTRAP_ENABLED:
-            return None
+        _FORCE_INJECT_NEXT = bool(armed)
+        return _FORCE_INJECT_NEXT
+
+
+def is_context_injection_armed() -> bool:
+    with _LOCK:
+        return _FORCE_INJECT_NEXT
+
+
+def maybe_build_bootstrap_context_with_meta(
+    caller_id: Optional[str],
+    tool_name: str,
+) -> tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """Detect AI client/provider switches (desktop or mobile) via caller_id, or honor a
+    manual one-shot injection request. Returns (bootstrap_text, metadata) when triggered.
+    """
+    global _LAST_CALLER_ID, _FORCE_INJECT_NEXT
+    with _LOCK:
         has_session = _ACTIVE_SESSION_DIR is not None
-        changed = caller_id != _LAST_CALLER_ID
-        if changed:
+        forced = _FORCE_INJECT_NEXT
+        prev_caller = _LAST_CALLER_ID
+        changed = bool(caller_id) and (caller_id != _LAST_CALLER_ID)
+        if caller_id and changed:
             _LAST_CALLER_ID = caller_id
-        if not has_session or not changed or tool_name == "session_context":
-            return None
+
+        reason: Optional[str] = None
+        if forced and tool_name != "session_context":
+            _FORCE_INJECT_NEXT = False
+            reason = "manual"
+        elif (
+            has_session
+            and _AUTO_BOOTSTRAP_ENABLED
+            and changed
+            and tool_name != "session_context"
+        ):
+            reason = "platform_changed"
+
+        if not reason:
+            return (None, None)
 
     snap = read_session_context()
     lines = [
@@ -277,4 +307,19 @@ def maybe_build_bootstrap_context(caller_id: Optional[str], tool_name: str) -> O
         "Note: After completing a meaningful milestone or decision, update CONTEXT.md concisely via session_context(action='update', ...).",
         "</active_session_context>",
     ]
-    return "\n".join(lines)
+    meta: Dict[str, Any] = {
+        "reason": reason,
+        "caller_id": caller_id or "",
+        "previous_caller_id": prev_caller or "",
+        "tool": tool_name,
+        "session_id": snap["session_id"],
+        "context_chars": snap["context_chars"],
+        "history_chars": len(snap["history_md"]),
+    }
+    return ("\n".join(lines), meta)
+
+
+def maybe_build_bootstrap_context(caller_id: Optional[str], tool_name: str) -> Optional[str]:
+    """Backwards-compatible wrapper returning only the <active_session_context> text."""
+    text, _meta = maybe_build_bootstrap_context_with_meta(caller_id, tool_name)
+    return text

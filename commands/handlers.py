@@ -77,9 +77,20 @@ def handle_interactive_status(state: Any, tools_map: Optional[Dict[str, Any]] = 
     pending_cnt = len(file_review.list_pending_changes(workspace_dir))
     req_view = "Enlarged (Ctrl+O)" if getattr(state, "expanded_request_view", False) else "Compact (Ctrl+O)"
 
+    is_conn = bool(getattr(state, "ws_connected", False))
+    ws_st = str(getattr(state, "ws_status", "connected" if is_conn else "disconnected") or "").lower()
+    if is_conn or ws_st == "connected":
+        status_badge = f"{GREEN}ONLINE{RESET}"
+    elif ws_st == "reconnecting":
+        status_badge = f"{YELLOW}RECONNECTING{RESET}"
+    elif ws_st == "connecting":
+        status_badge = f"{YELLOW}CONNECTING{RESET}"
+    else:
+        status_badge = f"{RED}DISCONNECTED{RESET}"
+
     print(f"""
 {CYAN}╭─ Client Status ────────────────────────────────────────────────────────╮{RESET}
-{CYAN}│{RESET}  ● Status:      {GREEN}ONLINE{RESET} {DIM}(Authenticated as "{auth_email}" '{device_name}'){RESET}
+{CYAN}│{RESET}  ● Status:      {status_badge} {DIM}(Authenticated as "{auth_email}" '{device_name}'){RESET}
 {CYAN}│{RESET}  Latency:       {lat_str:<54}{CYAN}│{RESET}
 {CYAN}│{RESET}  Session ID:    {session_id:<54}{CYAN}│{RESET}
 {CYAN}│{RESET}  Workspace:     {workspace_dir:<54}{CYAN}│{RESET}
@@ -419,6 +430,19 @@ def process_command(cmd_raw: str, state: Any, tools_map: Optional[Dict[str, Any]
     elif action in ("context", "/context"):
         handle_interactive_context()
 
+    elif action in ("skills", "/skills", "skill", "/skill"):
+        import shlex
+        from commands.cli_commands import handle_skills_command
+        try:
+            sk_args = shlex.split(arg) if arg else []
+        except ValueError:
+            sk_args = arg.split()
+        handle_skills_command(sk_args)
+
+    elif action in ("path", "/path", "where", "/where"):
+        from commands.cli_commands import handle_path_command
+        handle_path_command()
+
     elif action in ("reconnect", "/reconnect"):
         print(f"\n  {CYAN}[*] Reconnecting to ShitCode Cloud Gateway...{RESET}\n")
         state.force_reconnect = True
@@ -430,7 +454,7 @@ def process_command(cmd_raw: str, state: Any, tools_map: Optional[Dict[str, Any]
         new_perm = not getattr(state, "ask_permission", False)
         new_mode_str = "Interactive Approval (Ask)" if new_perm else "Auto-Approve"
         state.active_prompt = "confirm_perm"
-        print(f"\n{BOLD}{YELLOW}[?] Confirm changing Security Mode to '{new_mode_str}'? [Y/n]: {RESET}", end="", flush=True)
+        print(f"\n{BOLD}{YELLOW}[?] Confirm changing Security Mode to '{new_mode_str}'? [Y/n]{RESET}", flush=True)
 
     elif action in ("workspace", "cd", "/workspace"):
         target_path_str = arg.strip("\"' ")
@@ -438,7 +462,7 @@ def process_command(cmd_raw: str, state: Any, tools_map: Optional[Dict[str, Any]
             state.active_prompt = "input_workspace"
             current_ws = getattr(state, "workspace_dir", ".")
             print(f"\n{AMBER}● Current Workspace:{RESET} {current_ws}\n"
-                  f"{BOLD}{ORANGE}[?] Enter new project workspace directory (or press ESC to cancel):{RESET} ", end="", flush=True)
+                  f"{BOLD}{ORANGE}[?] Enter new project workspace directory (or press ESC to cancel):{RESET}", flush=True)
             return
 
         new_path = Path(target_path_str).expanduser().resolve()
@@ -448,7 +472,7 @@ def process_command(cmd_raw: str, state: Any, tools_map: Optional[Dict[str, Any]
 
         state.pending_workspace_target = str(new_path)
         state.active_prompt = "confirm_workspace"
-        print(f"\n{BOLD}{YELLOW}[?] Confirm switching workspace to '{new_path}'? [Y/n]: {RESET}", end="", flush=True)
+        print(f"\n{BOLD}{YELLOW}[?] Confirm switching workspace to '{new_path}'? [Y/n]{RESET}", flush=True)
 
     elif action in ("token", "/token") and arg.lower() not in ("reset", "clear"):
         cfg = load_config()
@@ -459,7 +483,7 @@ def process_command(cmd_raw: str, state: Any, tools_map: Optional[Dict[str, Any]
 
     elif action in ("reset", "/reset", "reset-token", "/reset-token") or (action == "token" and arg.lower() in ("reset", "clear")):
         state.active_prompt = "confirm_reset_token"
-        print(f"\n{BOLD}{YELLOW}[?] Are you sure you want to reset your saved device token? This will disconnect the active session. [y/N]: {RESET}", end="", flush=True)
+        print(f"\n{BOLD}{YELLOW}[?] Are you sure you want to reset your saved device token? This will disconnect the active session. [y/N]{RESET}", flush=True)
 
     elif action in ("quit", "exit", "/quit", "/exit", "q"):
         print(f"\n{DIM}[*] Disconnecting client...{RESET}")

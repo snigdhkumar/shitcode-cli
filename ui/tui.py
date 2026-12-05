@@ -19,6 +19,8 @@ SLASH_COMMANDS: List[Tuple[str, str]] = [
     ("/permissions", "Switch tool policy (auto | workspace_only | ask_everytime | custom) or per-tool rules"),
     ("/context", "View active workspace CONTEXT.md and HISTORY.md"),
     ("/workspace", "Switch active project workspace directory live"),
+    ("/skills", "Manage custom skills (list | add | import | view | remove | open)"),
+    ("/path", "Show shitcode-cli install folder, skills/, and config.json paths"),
     ("/browser", "Manage ShitCode Playwright browser (status | open | close | install | clean)"),
     ("/status", "View connection status, latency, uptime, session ID & active policy"),
     ("/tools", "List all active local MCP tools"),
@@ -93,9 +95,20 @@ def render_file_hunks(item: Dict[str, Any], file_idx: int) -> None:
 def build_bottom_toolbar_tokens(state: Any) -> List[Tuple[str, str]]:
     """Build prompt_toolkit formatted tokens for the persistent Antigravity-style status bar."""
     connected = bool(getattr(state, "ws_connected", False))
+    ws_status = str(getattr(state, "ws_status", "connected" if connected else "connecting") or "").lower()
     lat = getattr(state, "ws_latency_ms", None)
-    status_txt = f" ● ONLINE ({lat}ms) " if (connected and lat) else (" ● ONLINE " if connected else " ○ CONNECTING ")
-    status_style = "class:tb.ok" if connected else "class:tb.warn"
+    if connected or ws_status == "connected":
+        status_txt = f" ● ONLINE ({lat}ms) " if lat else " ● ONLINE "
+        status_style = "class:tb.ok"
+    elif ws_status in ("disconnected", "auth_error", "superseded"):
+        status_txt = " ✕ DISCONNECTED "
+        status_style = "class:tb.err"
+    elif ws_status == "reconnecting":
+        status_txt = " ↻ RECONNECTING "
+        status_style = "class:tb.warn"
+    else:
+        status_txt = " ○ CONNECTING "
+        status_style = "class:tb.warn"
 
     ws_dir = getattr(state, "workspace_dir", ".") or "."
     ws_leaf = Path(ws_dir).name or ws_dir
@@ -148,6 +161,8 @@ def create_prompt_session(state: Any) -> Optional[Any]:
 
     class SlashCompleter(Completer):
         def get_completions(self, document, complete_event):
+            if getattr(state, "active_prompt", None):
+                return
             text = document.text_before_cursor.lstrip()
             if not text.startswith("/"):
                 return
@@ -173,6 +188,7 @@ def create_prompt_session(state: Any) -> Optional[Any]:
         "bottom-toolbar": "bg:#181715 #a8a29e",
         "tb.ok": "bg:#181715 #4cc38a bold",
         "tb.warn": "bg:#181715 #e3a74f bold",
+        "tb.err": "bg:#181715 #f17268 bold",
         "tb.sep": "bg:#181715 #44403c",
         "tb.item": "bg:#181715 #e7e5e4",
         "tb.accent": "bg:#181715 #d97757 bold",

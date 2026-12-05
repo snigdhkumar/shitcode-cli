@@ -41,7 +41,7 @@ def _is_ws_open(ws: Any) -> bool:
         return not bool(closed)
     return True
 from core.models import ClientState, MODIFYING_TOOLS, TOOLS_MAP
-from core.session_state import maybe_build_bootstrap_context
+from core.session_state import maybe_build_bootstrap_context_with_meta
 from core.terminal_io import clear_screen
 from core.updater import (
     CLIENT_VERSION,
@@ -314,7 +314,7 @@ def _requires_approval(tool_name: str, arguments: Dict[str, Any], state: ClientS
     if policy == "auto":
         return False
     if policy == "ask_everytime":
-        return tool_name in MODIFYING_TOOLS
+        return True
     if policy == "custom":
         # Unset tools in custom mode default to allow so ONLY user-selected 'ask' tools prompt
         return False
@@ -335,7 +335,7 @@ def _resolve_tool_permission(tool_name: str, arguments: Dict[str, Any], state: C
     """Resolve effective permission ('allow' | 'ask' | 'disallow').
     - 'auto': never asks (always allow)
     - 'workspace_only': auto-allows read-only & in-workspace edits, asks for others
-    - 'ask_everytime': asks for modifying tools
+    - 'ask_everytime': asks for all tools (including read-only tools)
     - 'custom': follows strictly user-configured per-tool rules in state.tool_permissions (unset -> allow)
     """
     policy = (getattr(state, "tool_policy", "") or ("ask_everytime" if state.ask_permission else "auto")).lower()
@@ -543,7 +543,7 @@ async def handle_tool_call_worker(
             print(f"         {GREEN}[+] Completed in {elapsed_ms}ms{RESET} {DIM}(Returned result to AI){RESET}")
 
         response_output = output
-        bootstrap = maybe_build_bootstrap_context(caller_id, tool_name)
+        bootstrap, bootstrap_meta = maybe_build_bootstrap_context_with_meta(caller_id, tool_name)
         if bootstrap:
             if isinstance(output, dict) and isinstance(output.get("content"), list):
                 blocks = list(output["content"])
@@ -558,12 +558,38 @@ async def handle_tool_call_worker(
                         {"type": "text", "text": bootstrap},
                     ]
                 }
+            if bootstrap_meta:
+                ipc_bridge.emit("context_injected", **bootstrap_meta)
+                reason_lbl = "manual inject" if bootstrap_meta.get("reason") == "manual" else "chatbot switched"
+                print(f"         {CYAN}[+] Session context & history injected into {tool_name} ({reason_lbl}){RESET}")
 
         response = {
             "type": "tool_result",
             "call_id": call_id,
             "success": True,
             "result": response_output,
+        }
+    except asyncio.CancelledError:
+        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+        cancel_msg = f"Tool '{tool_name}' was stopped by the user on the local machine."
+        req_entry["status"] = "cancelled"
+        req_entry["elapsed_ms"] = elapsed_ms
+        req_entry["error"] = cancel_msg
+        ipc_bridge.emit(
+            "tool_end",
+            call_id=call_id,
+            tool=tool_name,
+            status="cancelled",
+            elapsed_ms=elapsed_ms,
+            is_visual=False,
+            error=cancel_msg,
+        )
+        print(f"         {YELLOW}[!] Stopped by user ({elapsed_ms}ms): {tool_name}{RESET}")
+        response = {
+            "type": "tool_result",
+            "call_id": call_id,
+            "success": False,
+            "error": cancel_msg,
         }
     except asyncio.TimeoutError:
         elapsed_ms = int((time.perf_counter() - t_start) * 1000)
@@ -677,16 +703,19 @@ async def run_client_loop(
 
     update_task = asyncio.create_task(check_updates_bg())
     backoff = 2
+    had_connection_once = False
 
     while state.is_running:
         hostname = socket.gethostname()
         os_name = "windows" if sys.platform == "win32" else "linux"
         url = f"{server_ws_url}?token={urllib.parse.quote(current_token)}&name={urllib.parse.quote(hostname)}&os={os_name}"
         t_now = datetime.now().strftime("%H:%M:%S")
+        state.ws_status = "reconnecting" if had_connection_once else "connecting"
         print(f"\n{DIM}[{t_now}] [*] Connecting to ShitCode Cloud Gateway ({hostname} - {os_name})...{RESET}", flush=True)
         ipc_bridge.emit(
             "status",
             state="connecting",
+            reconnecting=had_connection_once,
             hostname=hostname,
             os=os_name,
             workspace_dir=state.workspace_dir,
@@ -697,12 +726,13 @@ async def run_client_loop(
         handled_4009 = False
         ping_task: Optional[asyncio.Task] = None
         active_tool_tasks: set[asyncio.Task] = set()
+        state.active_tool_tasks = {}
 
         try:
             async with websockets.connect(
                 url,
-                ping_interval=25,
-                ping_timeout=45,
+                ping_interval=15,
+                ping_timeout=20,
                 open_timeout=15,
                 close_timeout=5,
                 max_size=32 * 1024 * 1024,
@@ -718,11 +748,11 @@ async def run_client_loop(
                     nonlocal last_ping_sent_ts
                     while state.is_running and _is_ws_open(ws):
                         try:
-                            await asyncio.sleep(25)
+                            await asyncio.sleep(15)
                             if not state.is_running or not _is_ws_open(ws):
                                 break
-                            # Watchdog: if no pong/traffic received for 70s, force close to recover half-open links
-                            if (time.monotonic() - last_pong_ts) > 70.0:
+                            # Watchdog: if no pong/traffic received for 40s, force close to recover half-open links
+                            if (time.monotonic() - last_pong_ts) > 40.0:
                                 try:
                                     await ws.close(code=1011, reason="Keepalive watchdog timeout")
                                 except Exception:
@@ -779,6 +809,9 @@ async def run_client_loop(
                     state.user_email = welcome.get("user_email") or "user"
                     state.session_id = welcome.get("session_id", "active")
                     state.ws_connected = True
+                    state.ws_status = "connected"
+                    state.ws_disconnect_reason = ""
+                    had_connection_once = True
                     session_established = True
                     ping_task = asyncio.create_task(keepalive_ping())
 
@@ -850,7 +883,15 @@ async def run_client_loop(
                                 )
                             )
                             active_tool_tasks.add(task)
-                            task.add_done_callback(active_tool_tasks.discard)
+                            if call_id:
+                                state.active_tool_tasks[str(call_id)] = task
+
+                            def _cleanup_task(done_t: asyncio.Task, _cid: str = str(call_id or "")) -> None:
+                                active_tool_tasks.discard(done_t)
+                                if _cid and state.active_tool_tasks.get(_cid) is done_t:
+                                    state.active_tool_tasks.pop(_cid, None)
+
+                            task.add_done_callback(_cleanup_task)
 
                         elif msg_type == "ping":
                             async with ws_send_lock:
@@ -891,17 +932,22 @@ async def run_client_loop(
                                 break
                 finally:
                     state.ws_connected = False
+                    if state.is_running and state.ws_status == "connected":
+                        state.ws_status = "disconnected"
                     if ping_task is not None and not ping_task.done():
                         ping_task.cancel()
 
         except websockets.exceptions.ConnectionClosed as cc:
             state.ws_connected = False
+            state.ws_status = "disconnected"
+            state.ws_disconnect_reason = cc.reason or f"Code {cc.code}"
             if ping_task is not None and not ping_task.done():
                 ping_task.cancel()
             for t in list(active_tool_tasks):
                 if not t.done():
                     t.cancel()
             active_tool_tasks.clear()
+            state.active_tool_tasks.clear()
 
             if not state.is_running:
                 break
@@ -974,8 +1020,11 @@ async def run_client_loop(
 
         except Exception as e:
             state.ws_connected = False
+            state.ws_status = "disconnected"
+            state.ws_disconnect_reason = str(e)
             if ping_task is not None and not ping_task.done():
                 ping_task.cancel()
+            state.active_tool_tasks.clear()
             if not state.is_running:
                 break
             ipc_bridge.emit("status", state="disconnected", message=str(e))

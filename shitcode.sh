@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
-# ShitCode Local Client Launcher for Linux (Zero System-Python Bootstrapper)
+# ShitCode Local Client Launcher for Linux
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
+export SHITCODE_CALLER_CWD="$(pwd)"
+
+# Resolve real script directory even when invoked via ~/.local/bin/shitcode symlink
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
 
 RUNTIME_DIR="${SHITCODE_RUNTIME_DIR:-$SCRIPT_DIR/resources}"
 PY_DIR="$RUNTIME_DIR/python"
@@ -49,7 +57,7 @@ esac
 if [ ! -x "$PY_BIN" ]; then
     echo ""
     echo "[ShitCode] First-time setup: downloading isolated Python 3.12 runtime ($PLAT_KEY)..."
-    echo "[ShitCode] Target: $PY_DIR (zero system-wide Python install required)"
+    echo "[ShitCode] Target: $PY_DIR"
     TMP_DIR="$RUNTIME_DIR/.tmp-py-$$"
     mkdir -p "$TMP_DIR"
     TAR_FILE="$TMP_DIR/python.tar.gz"

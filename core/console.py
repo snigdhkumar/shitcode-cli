@@ -136,7 +136,20 @@ async def interactive_console_loop(state: ClientState):
 
     async def _next_line() -> tuple[str, bool]:
         if pt_session is not None and pt_patch_stdout is not None:
-            prompt_str = "" if (state.pending_perm_future or state.pending_line_future or state.active_prompt) else [("class:prompt", "shitcode ❯ ")]
+            if state.pending_perm_future or state.pending_line_future:
+                prompt_str = ""
+            elif state.active_prompt == "input_workspace":
+                prompt_str = [("class:prompt", "workspace ❯ ")]
+            elif state.active_prompt in ("confirm_workspace", "confirm_perm"):
+                prompt_str = [("class:prompt", "[Y/n] ❯ ")]
+            elif state.active_prompt == "confirm_reset_token":
+                prompt_str = [("class:prompt", "[y/N] ❯ ")]
+            elif state.active_prompt == "input_new_token_after_reset":
+                prompt_str = [("class:prompt", "token ❯ ")]
+            elif state.active_prompt:
+                prompt_str = [("class:prompt", "❯ ")]
+            else:
+                prompt_str = [("class:prompt", "shitcode ❯ ")]
             with pt_patch_stdout(raw=True):
                 try:
                     res = await pt_session.prompt_async(prompt_str)
@@ -205,7 +218,7 @@ async def interactive_console_loop(state: ClientState):
                     else:
                         state.pending_workspace_target = str(new_path)
                         state.active_prompt = "confirm_workspace"
-                        print(f"\n{BOLD}{YELLOW}[?] Confirm switching workspace to '{new_path}'? [Y/n]: {RESET}", end="", flush=True)
+                        print(f"\n{BOLD}{YELLOW}[?] Confirm switching workspace to '{new_path}'? [Y/n]{RESET}", flush=True)
                 continue
 
             if state.active_prompt == "confirm_workspace":
@@ -237,7 +250,7 @@ async def interactive_console_loop(state: ClientState):
                     reset_device_token()
                     print_token_reset_success_card()
                     state.active_prompt = "input_new_token_after_reset"
-                    print(f"{BOLD}{ORANGE}[?] Enter your new Device Token (sc_dev_...): {RESET}", end="", flush=True)
+                    print(f"{BOLD}{ORANGE}[?] Enter your new Device Token (sc_dev_...):{RESET}", flush=True)
                 continue
 
             if state.active_prompt == "input_new_token_after_reset":
