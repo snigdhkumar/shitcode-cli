@@ -1,0 +1,820 @@
+/* ShitCode CLI — OpenCode-Inspired Compact Neutral Dark TUI Stylesheet */
+
+Screen {
+    background: #0f0f10;
+    color: #e7e5e4;
+    layout: vertical;
+}
+
+/* Top Header Bar (compact 1-line OpenCode style with clickable controls) */
+#top-header {
+    height: 1;
+    background: #18181b;
+    padding: 0 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+#header-brand {
+    color: #d97757;
+    text-style: bold;
+    width: auto;
+    margin-right: 1;
+}
+
+.hdr-btn {
+    height: 1;
+    min-width: 6;
+    background: transparent;
+    color: #d4d0cb;
+    border: none;
+    padding: 0 1;
+    margin-right: 1;
+}
+
+.hdr-btn:hover {
+    background: #27272c;
+    color: #ffffff;
+}
+
+#header-status.status-online {
+    color: #4cc38a;
+    text-style: bold;
+}
+
+#header-status.status-connecting {
+    color: #e3a74f;
+    text-style: bold;
+}
+
+#header-status.status-offline {
+    color: #f17268;
+    text-style: bold;
+}
+
+#header-identity {
+    color: #a8a29e;
+    width: auto;
+    margin-right: 1;
+}
+
+#header-spacer {
+    width: 1fr;
+}
+
+#btn-hdr-workspace {
+    color: #e7e5e4;
+    background: #222227;
+}
+
+#btn-hdr-workspace:hover {
+    background: #303038;
+    color: #ffffff;
+}
+
+#btn-hdr-policy {
+    color: #d97757;
+    background: #251d1a;
+    text-style: bold;
+    margin-right: 0;
+}
+
+#btn-hdr-policy:hover {
+    background: #382721;
+    color: #ffffff;
+}
+
+/* Update Notice Banner (clickable button) */
+#update-banner {
+    width: 1fr;
+    height: 1;
+    background: #1b241e;
+    color: #4cc38a;
+    border: none;
+    content-align: left middle;
+    text-align: left;
+    padding: 0 1;
+    display: none;
+}
+
+#update-banner:hover {
+    background: #24362a;
+    color: #ffffff;
+}
+
+#update-banner.visible {
+    display: block;
+}
+
+/* Main Body Split */
+#body-split {
+    height: 1fr;
+    layout: horizontal;
+}
+
+#main-pane {
+    width: 1fr;
+    height: 1fr;
+    layout: vertical;
+    background: #0f0f10;
+}
+
+/* Main View Tabs (compact 1-line) */
+#view-tabs {
+    height: 1;
+    background: #131315;
+    padding: 0 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+.view-tab-btn {
+    height: 1;
+    min-width: 8;
+    background: transparent;
+    color: #8b8782;
+    border: none;
+    padding: 0 1;
+    margin-right: 1;
+}
+
+.view-tab-btn:hover {
+    background: #1f1f24;
+    color: #e7e5e4;
+}
+
+.view-tab-btn.is-active {
+    color: #d97757;
+    text-style: bold;
+    background: #1c1a19;
+}
+
+#tab-actions-spacer {
+    width: 1fr;
+}
+
+.header-mini-btn {
+    height: 1;
+    min-width: 7;
+    background: #1d1d21;
+    color: #d4d0cb;
+    border: none;
+    padding: 0 1;
+    margin-left: 1;
+}
+
+.header-mini-btn:hover {
+    background: #2b2b31;
+    color: #ffffff;
+}
+
+#view-switcher {
+    height: 1fr;
+    width: 1fr;
+    border-top: solid #242428;
+}
+
+/* Right Sidebar (borderless OpenCode-style sections, auto-hides < 100 cols) */
+#right-sidebar {
+    width: 30;
+    min-width: 26;
+    max-width: 34;
+    height: 1fr;
+    background: #121214;
+    border-left: solid #242428;
+    padding: 0 1;
+    overflow-y: auto;
+}
+
+#right-sidebar.hidden {
+    display: none;
+}
+
+.sb-section {
+    border-bottom: solid #202024;
+    padding: 0 0 1 0;
+    margin-bottom: 0;
+    height: auto;
+}
+
+#sb-files-container {
+    height: auto;
+}
+
+.sb-title {
+    color: #78716c;
+    text-style: bold;
+    height: 1;
+}
+
+.sb-value {
+    color: #e7e5e4;
+    height: auto;
+}
+
+.sb-muted {
+    color: #8b8782;
+    height: 1;
+}
+
+.sb-accent {
+    color: #d97757;
+    text-style: bold;
+    height: 1;
+}
+
+.sb-link-btn {
+    width: 1fr;
+    height: 1;
+    min-width: 8;
+    background: transparent;
+    color: #d4d0cb;
+    border: none;
+    content-align: left middle;
+    text-align: left;
+    padding: 0 0;
+}
+
+.sb-link-btn:hover {
+    background: #1f1f24;
+    color: #ffffff;
+}
+
+.sb-file-item {
+    width: 1fr;
+    height: 1;
+    min-width: 8;
+    background: transparent;
+    color: #e7e5e4;
+    border: none;
+    content-align: left middle;
+    text-align: left;
+    padding: 0 0;
+}
+
+.sb-file-item:hover {
+    background: #1f1f24;
+}
+
+/* Activity Feed */
+#activity-panel {
+    height: 1fr;
+    width: 1fr;
+    layout: vertical;
+}
+
+#activity-toolbar {
+    height: 1;
+    background: #121214;
+    padding: 0 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+#activity-count {
+    color: #8b8782;
+    width: 1fr;
+}
+
+#activity-scroll {
+    height: 1fr;
+    padding: 1 1;
+    overflow-y: auto;
+}
+
+.activity-empty {
+    color: #8b8782;
+    padding: 1 1;
+}
+
+.tool-card {
+    background: #151517;
+    border-left: tall #2c2c32;
+    padding: 0 1;
+    margin-bottom: 1;
+    height: auto;
+}
+
+.tool-card.status-running {
+    border-left: tall #e3a74f;
+}
+
+.tool-card.status-completed {
+    border-left: tall #4cc38a;
+}
+
+.tool-card.status-error,
+.tool-card.status-declined {
+    border-left: tall #f17268;
+}
+
+.tool-card-head {
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+.tool-card-title {
+    width: 1fr;
+    color: #e7e5e4;
+}
+
+.tool-stop-btn {
+    height: 1;
+    min-width: 6;
+    background: #4b1f1d;
+    color: #f17268;
+    border: none;
+    padding: 0 1;
+}
+
+.tool-stop-btn:hover {
+    background: #6c2825;
+    color: #ffffff;
+}
+
+.tool-card-body {
+    color: #a8a29e;
+    height: auto;
+}
+
+.log-line {
+    color: #8b8782;
+    padding: 0 1;
+    height: auto;
+}
+
+/* Files & Diff Viewer */
+#diff-panel {
+    height: 1fr;
+    width: 1fr;
+    layout: vertical;
+}
+
+#diff-toolbar {
+    height: 1;
+    background: #121214;
+    padding: 0 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+#diff-summary {
+    color: #b8b3ad;
+    width: 1fr;
+}
+
+#diff-split {
+    height: 1fr;
+    layout: horizontal;
+    border-top: solid #202024;
+}
+
+#diff-file-list {
+    width: 28;
+    min-width: 22;
+    height: 1fr;
+    background: #121214;
+    border-right: solid #242428;
+    padding: 0 0;
+    overflow-y: auto;
+}
+
+#diff-detail-pane {
+    width: 1fr;
+    height: 1fr;
+    layout: vertical;
+    padding: 0 1;
+}
+
+#diff-file-header {
+    height: 1;
+    background: #141416;
+    padding: 0 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+#diff-active-title {
+    width: 1fr;
+    color: #e7e5e4;
+    text-style: bold;
+    overflow: hidden;
+}
+
+#diff-notice {
+    height: auto;
+    background: #2b2416;
+    color: #e3a74f;
+    padding: 0 1;
+    display: none;
+}
+
+#diff-notice.visible {
+    display: block;
+}
+
+#diff-hunks-scroll {
+    height: 1fr;
+    padding: 1 0;
+    overflow-y: auto;
+}
+
+.diff-file-row {
+    width: 1fr;
+    height: 2;
+    min-width: 10;
+    background: #121214;
+    border: none;
+    border-left: tall transparent;
+    color: #d4d0cb;
+    content-align: left middle;
+    text-align: left;
+    padding: 0 1;
+    margin-bottom: 0;
+}
+
+.diff-file-row:hover {
+    background: #1c1c20;
+    color: #ffffff;
+}
+
+.diff-file-row.is-selected {
+    border-left: tall #d97757;
+    background: #1d1a19;
+    color: #ffffff;
+}
+
+.hunk-card {
+    background: #141416;
+    border-left: tall #2c2c32;
+    margin-bottom: 1;
+    padding: 0 1;
+    height: auto;
+}
+
+.hunk-card.is-selected {
+    border-left: tall #d97757;
+}
+
+.hunk-head {
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+    background: #1a1a1e;
+    padding: 0 1;
+}
+
+.hunk-head-label {
+    width: 1fr;
+    color: #8b8782;
+    overflow: hidden;
+}
+
+.hunk-lines {
+    height: auto;
+    padding: 0 1;
+}
+
+/* Context Panel */
+#context-panel {
+    height: 1fr;
+    width: 1fr;
+    layout: vertical;
+    padding: 0 1;
+}
+
+#context-toolbar {
+    height: 1;
+    background: #121214;
+    layout: horizontal;
+    align: left middle;
+    margin-bottom: 1;
+}
+
+#context-meta {
+    width: 1fr;
+    color: #8b8782;
+    overflow: hidden;
+}
+
+#context-split {
+    height: 1fr;
+    layout: horizontal;
+}
+
+#context-editor-col {
+    width: 1fr;
+    height: 1fr;
+    margin-right: 1;
+    layout: vertical;
+}
+
+#history-view-col {
+    width: 1fr;
+    height: 1fr;
+    layout: vertical;
+}
+
+#context-textarea {
+    height: 1fr;
+    background: #141416;
+    border: solid #26262a;
+    color: #e7e5e4;
+}
+
+#history-scroll {
+    height: 1fr;
+    background: #141416;
+    border: solid #26262a;
+    padding: 0 1;
+    overflow-y: auto;
+}
+
+/* Bottom Command Bar & Footer (compact 2-line total) */
+#command-bar-wrap {
+    height: auto;
+    background: #141416;
+    border-top: solid #242428;
+    padding: 0 1;
+    layout: vertical;
+}
+
+#command-suggestions {
+    height: auto;
+    max-height: 9;
+    background: #18181b;
+    border-bottom: solid #242428;
+    padding: 0 1;
+    layout: vertical;
+    display: none;
+}
+
+#command-suggestions.visible {
+    display: block;
+}
+
+.cmd-sug-btn {
+    width: 1fr;
+    height: 1;
+    min-width: 10;
+    background: transparent;
+    color: #d4d0cb;
+    border: none;
+    content-align: left middle;
+    text-align: left;
+    padding: 0 1;
+}
+
+.cmd-sug-btn:hover {
+    background: #26262c;
+    color: #ffffff;
+}
+
+.cmd-sug-btn.is-selected {
+    background: #d97757;
+    color: #0f0f10;
+    text-style: bold;
+}
+
+.cmd-sug-pager {
+    color: #78716c;
+    height: 1;
+    text-align: left;
+    padding: 0 1;
+}
+
+#command-input-row {
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+#command-prompt-label {
+    color: #d97757;
+    text-style: bold;
+    width: auto;
+    margin-right: 1;
+}
+
+#command-input {
+    width: 1fr;
+    height: 1;
+    background: #141416;
+    border: none;
+    padding: 0 0;
+    color: #e7e5e4;
+}
+
+#command-input:focus {
+    border: none;
+}
+
+#keybind-footer {
+    height: 1;
+    background: #0d0d0e;
+    color: #78716c;
+    padding: 0 1;
+}
+
+/* Compact 1-Line Action Buttons (zero clipping at 80x24) */
+.btn-accept {
+    height: 1;
+    min-width: 6;
+    background: #1e3b2d;
+    color: #4cc38a;
+    border: none;
+    padding: 0 1;
+    margin-left: 1;
+}
+
+.btn-accept:hover {
+    background: #27513d;
+    color: #ffffff;
+}
+
+.btn-reject {
+    height: 1;
+    min-width: 6;
+    background: #432020;
+    color: #f17268;
+    border: none;
+    padding: 0 1;
+    margin-left: 1;
+}
+
+.btn-reject:hover {
+    background: #5e2a29;
+    color: #ffffff;
+}
+
+.btn-neutral {
+    height: 1;
+    min-width: 6;
+    background: #222227;
+    color: #e7e5e4;
+    border: none;
+    padding: 0 1;
+    margin-left: 1;
+}
+
+.btn-neutral:hover {
+    background: #303038;
+    color: #ffffff;
+}
+
+.btn-primary {
+    height: 1;
+    min-width: 7;
+    background: #d97757;
+    color: #0f0f10;
+    text-style: bold;
+    border: none;
+    padding: 0 1;
+    margin-left: 1;
+}
+
+.btn-primary:hover {
+    background: #e5886a;
+}
+
+.btn-secondary {
+    height: 1;
+    min-width: 7;
+    background: #242429;
+    color: #e7e5e4;
+    border: none;
+    padding: 0 1;
+    margin-left: 1;
+}
+
+.btn-secondary:hover {
+    background: #32323a;
+}
+
+.btn-danger {
+    height: 1;
+    min-width: 7;
+    background: #5c2524;
+    color: #f17268;
+    text-style: bold;
+    border: none;
+    padding: 0 1;
+    margin-left: 1;
+}
+
+.btn-danger:hover {
+    background: #7c302e;
+    color: #ffffff;
+}
+
+/* Modal Overlays (flex-pinned so action bars never clip off-screen) */
+ModalScreen {
+    align: center middle;
+    background: rgba(8, 8, 10, 0.78);
+}
+
+.modal-card {
+    width: 74;
+    max-width: 96%;
+    height: auto;
+    max-height: 90%;
+    background: #161618;
+    border: solid #38383f;
+    padding: 1 2;
+    layout: vertical;
+}
+
+.modal-card.wide {
+    width: 84;
+    max-width: 96%;
+}
+
+.modal-card.tall {
+    height: 86%;
+}
+
+.modal-title {
+    color: #d97757;
+    text-style: bold;
+    height: 1;
+}
+
+.modal-subtitle {
+    color: #8b8782;
+    height: auto;
+    margin-bottom: 1;
+}
+
+.modal-body {
+    height: 1fr;
+    overflow-y: auto;
+    margin-bottom: 1;
+}
+
+.modal-body-auto {
+    height: auto;
+    max-height: 14;
+    overflow-y: auto;
+    margin-bottom: 1;
+}
+
+.modal-actions {
+    height: 1;
+    layout: horizontal;
+    align: right middle;
+    margin-top: 1;
+}
+
+.modal-actions-left {
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+    margin-bottom: 1;
+}
+
+.modal-input {
+    height: 3;
+    background: #0f0f10;
+    border: solid #2e2e35;
+    color: #e7e5e4;
+    margin-bottom: 1;
+}
+
+.modal-input:focus {
+    border: solid #d97757;
+}
+
+.modal-textarea {
+    height: 8;
+    background: #0f0f10;
+    border: solid #2e2e35;
+    color: #e7e5e4;
+    margin-bottom: 1;
+}
+
+.modal-list-row {
+    height: auto;
+    min-height: 1;
+    background: #121214;
+    border-bottom: solid #202024;
+    padding: 0 1;
+    layout: horizontal;
+    align: left middle;
+}
+
+.modal-list-copy {
+    width: 1fr;
+    height: auto;
+}
+
+#palette-options {
+    height: 1fr;
+    background: #121214;
+    border: solid #26262a;
+    color: #e7e5e4;
+}
+
+#palette-options:focus {
+    border: solid #d97757;
+}

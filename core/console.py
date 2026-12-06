@@ -93,8 +93,8 @@ def apply_workspace(path_str: str):
     os.chdir(str(p))
 
     try:
-        import tools.terminal as term_mod
-        term_mod._CURRENT_WORKDIR = str(p)
+        from tools.terminal.shell import set_workdir
+        set_workdir(str(p))
     except Exception:
         pass
 
@@ -115,14 +115,56 @@ async def async_prompt_line(state: ClientState, prompt_text: str) -> str:
 
 
 async def interactive_console_loop(state: ClientState):
-    """Single unified background task reading stdin while client runs."""
+    """Single unified background task reading stdin while client runs.
+    Uses Antigravity-style prompt_toolkit slash autocomplete + persistent bottom status bar
+    when running in a TTY, with seamless fallback to read_console_line.
+    """
     loop = asyncio.get_running_loop()
 
     from commands.handlers import process_command
+    from core import file_review
+    from ui.tui import create_prompt_session
+
+    pt_session = create_prompt_session(state)
+    pt_patch_stdout = None
+    if pt_session is not None:
+        try:
+            from prompt_toolkit.patch_stdout import patch_stdout as _ps
+            pt_patch_stdout = _ps
+        except Exception:
+            pt_session = None
+
+    async def _next_line() -> tuple[str, bool]:
+        if pt_session is not None and pt_patch_stdout is not None:
+            if state.pending_perm_future or state.pending_line_future:
+                prompt_str = ""
+            elif state.active_prompt == "input_workspace":
+                prompt_str = [("class:prompt", "workspace ❯ ")]
+            elif state.active_prompt in ("confirm_workspace", "confirm_perm"):
+                prompt_str = [("class:prompt", "[Y/n] ❯ ")]
+            elif state.active_prompt == "confirm_reset_token":
+                prompt_str = [("class:prompt", "[y/N] ❯ ")]
+            elif state.active_prompt == "input_new_token_after_reset":
+                prompt_str = [("class:prompt", "token ❯ ")]
+            elif state.active_prompt:
+                prompt_str = [("class:prompt", "❯ ")]
+            else:
+                prompt_str = [("class:prompt", "shitcode ❯ ")]
+            with pt_patch_stdout(raw=True):
+                try:
+                    res = await pt_session.prompt_async(prompt_str)
+                except EOFError:
+                    return ("/quit", False)
+                except KeyboardInterrupt:
+                    raise
+            if res == "__ESCAPE__":
+                return ("", True)
+            return (str(res or ""), False)
+        return await loop.run_in_executor(None, read_console_line, state)
 
     while state.is_running:
         try:
-            raw_text, is_escape = await loop.run_in_executor(None, read_console_line, state)
+            raw_text, is_escape = await _next_line()
             if not state.is_running:
                 break
 
@@ -176,7 +218,7 @@ async def interactive_console_loop(state: ClientState):
                     else:
                         state.pending_workspace_target = str(new_path)
                         state.active_prompt = "confirm_workspace"
-                        print(f"\n{BOLD}{YELLOW}[?] Confirm switching workspace to '{new_path}'? [Y/n]: {RESET}", end="", flush=True)
+                        print(f"\n{BOLD}{YELLOW}[?] Confirm switching workspace to '{new_path}'? [Y/n]{RESET}", flush=True)
                 continue
 
             if state.active_prompt == "confirm_workspace":
@@ -208,7 +250,7 @@ async def interactive_console_loop(state: ClientState):
                     reset_device_token()
                     print_token_reset_success_card()
                     state.active_prompt = "input_new_token_after_reset"
-                    print(f"{BOLD}{ORANGE}[?] Enter your new Device Token (sc_dev_...): {RESET}", end="", flush=True)
+                    print(f"{BOLD}{ORANGE}[?] Enter your new Device Token (sc_dev_...):{RESET}", flush=True)
                 continue
 
             if state.active_prompt == "input_new_token_after_reset":
@@ -235,6 +277,33 @@ async def interactive_console_loop(state: ClientState):
                     print(f"  {DIM}[*] Update cancelled.{RESET}\n")
                 else:
                     execute_update_routine(skip_prompt=True)
+                continue
+
+            if state.active_prompt == "confirm_diff_reject":
+                req = getattr(state, "pending_diff_action", None)
+                state.active_prompt = None
+                state.pending_diff_action = None
+                if is_escape or cleaned.lower() not in ("y", "yes"):
+                    print(f"  {DIM}[*] File revert cancelled.{RESET}\n")
+                elif req:
+                    if req.get("kind") == "all":
+                        res = file_review.review_all_file_changes("reject", state.workspace_dir)
+                        if res.get("conflicts"):
+                            print(f"  {YELLOW}[!] Reverted {res.get('processed', 0)} file(s); {len(res['conflicts'])} conflict(s) preserved safely.{RESET}\n")
+                        else:
+                            print(f"  {GREEN}[+] Reverted all {res.get('processed', 0)} pending file(s) cleanly.{RESET}\n")
+                    else:
+                        res = file_review.review_file_change(
+                            req.get("file_path", ""),
+                            "reject",
+                            req.get("hunk_index"),
+                            state.workspace_dir,
+                        )
+                        if res.get("ok"):
+                            note = " (your manual edits were preserved via 3-way merge)" if res.get("merged_preserved_manual_edits") else ""
+                            print(f"  {GREEN}[+] Reverted changes in {req.get('file_name', 'file')}{note}.{RESET}\n")
+                        else:
+                            print(f"  {RED}[!] {res.get('error', 'Failed to revert.')}{RESET}\n")
                 continue
 
             # 4. Handle Ctrl+O or 'expand' / 'verbose' to toggle enlarged AI request view

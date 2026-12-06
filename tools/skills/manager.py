@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import json
+import shutil
 from typing import Optional
 
+from core.config import DATA_DIR
 from core.reporter import with_error_reporting
-from tools.skills.catalog import ROOT_DIR, SKILLS_DIR, skills_list
+from tools.skills.catalog import ROOT_DIR, SKILLS_DIR, parse_frontmatter, skills_list
 
 
 @with_error_reporting("skill_manage")
@@ -54,7 +56,7 @@ def skill_manage(
             "status": "created",
             "name": name,
             "category": category,
-            "path": str(target_file.relative_to(ROOT_DIR)).replace("\\", "/"),
+            "path": str(target_file.relative_to(DATA_DIR)).replace("\\", "/"),
         })
 
     elif action == "update":
@@ -64,14 +66,36 @@ def skill_manage(
         return json.dumps({
             "status": "updated",
             "name": name,
-            "path": str(target_file.relative_to(ROOT_DIR)).replace("\\", "/"),
+            "path": str(target_file.relative_to(DATA_DIR)).replace("\\", "/"),
         })
 
     elif action == "delete":
-        if target_file.exists():
-            target_file.unlink()
+        deleted_dir = None
+        if target_file.exists() or target_dir.is_dir():
+            deleted_dir = target_dir
+        else:
+            # Search across all categories by folder name or frontmatter name
+            for skill_path in SKILLS_DIR.glob("**/SKILL.md"):
+                try:
+                    resolved_sp = skill_path.resolve()
+                    if not resolved_sp.is_relative_to(skills_root):
+                        continue
+                    if resolved_sp.parent.name == name:
+                        deleted_dir = resolved_sp.parent
+                        break
+                    meta = parse_frontmatter(resolved_sp.read_text(encoding="utf-8", errors="replace"))
+                    if meta.get("name") == name:
+                        deleted_dir = resolved_sp.parent
+                        break
+                except Exception:
+                    continue
+        if deleted_dir and deleted_dir.is_relative_to(skills_root) and deleted_dir != skills_root:
+            shutil.rmtree(deleted_dir, ignore_errors=True)
+            # Remove empty category folder if it's now empty
             try:
-                target_dir.rmdir()
+                if deleted_dir.parent != skills_root and deleted_dir.parent.is_dir():
+                    if not any(deleted_dir.parent.iterdir()):
+                        deleted_dir.parent.rmdir()
             except Exception:
                 pass
             return json.dumps({"status": "deleted", "name": name})

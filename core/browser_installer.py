@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 CLI_ROOT = Path(__file__).resolve().parent.parent
-BROWSERS_DIR = CLI_ROOT / ".browsers"
+_DATA_DIR_ENV = os.environ.get("SHITCODE_DATA_DIR", "").strip()
+_DATA_ROOT = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else CLI_ROOT
+BROWSERS_DIR = _DATA_ROOT / ".browsers"
 
 # Always ensure Playwright stores browsers in the self-contained CLI folder
 if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
@@ -94,6 +96,22 @@ def is_chromium_installed() -> bool:
     return False
 
 
+def is_browser_downloading() -> bool:
+    """Return True if Playwright Chromium is currently being downloaded by CLI or Desktop App."""
+    import time
+    marker = get_playwright_browsers_dir() / ".browser_downloading"
+    if not marker.is_file():
+        return False
+    try:
+        age = time.time() - marker.stat().st_mtime
+        if age > 1800:  # stale lock (>30 min)
+            marker.unlink(missing_ok=True)
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def is_browser_ready() -> bool:
     """Return True if both playwright package and exact chromium executables are installed."""
     return is_playwright_installed() and is_chromium_installed()
@@ -111,42 +129,53 @@ def ensure_browser_installed(interactive: bool = True, force: bool = False) -> T
     if not force and is_browser_ready():
         return True, "Browser engine is ready."
 
-    print(f"\n{'='*64}", flush=True)
-    print("  [*] ShitCode Browser Engine: Initializing Self-Contained Setup", flush=True)
-    print(f"  [*] Destination: {browsers_dir}", flush=True)
-    print(f"{'='*64}\n", flush=True)
+    if is_browser_downloading():
+        return False, "ShitCode browser is currently downloading. Please wait a moment and try again."
 
-    # 1. Install playwright package if missing
-    if not is_playwright_installed():
-        print("  -> Installing playwright Python package...", flush=True)
-        try:
-            cmd = [sys.executable, "-m", "pip", "install", "playwright"]
-            proc = subprocess.Popen(cmd)
-            ret = proc.wait()
-            if ret != 0:
-                return False, "Failed to install playwright package via pip."
-        except Exception as e:
-            return False, f"Error launching pip install playwright: {e}"
+    marker = browsers_dir / ".browser_downloading"
+    try:
+        marker.write_text(str(os.getpid()), encoding="utf-8")
+    except Exception:
+        pass
 
-    # 2. Download Chromium & Headless Shell binaries with live terminal streaming
-    if force or not is_chromium_installed():
-        print("  -> Downloading automated Chromium binaries into shitcode-cli/.browsers/...", flush=True)
-        print("     (Live download progress is streaming below)\n", flush=True)
-        try:
-            env = os.environ.copy()
-            env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
-            cmd = [sys.executable, "-m", "playwright", "install", "chromium", "chromium-headless-shell"]
-            proc = subprocess.Popen(cmd, env=env)
-            ret = proc.wait()
-            if ret != 0:
-                # Fallback to general chromium install
-                cmd_fallback = [sys.executable, "-m", "playwright", "install", "chromium"]
-                proc = subprocess.Popen(cmd_fallback, env=env)
-                ret = proc.wait()
+    try:
+        log_dir = _DATA_ROOT / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / "browser_setup.log"
+
+        if not is_playwright_installed():
+            if interactive:
+                print("  [*] Preparing browser engine...", flush=True)
+            try:
+                cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--no-input", "--disable-pip-version-check", "playwright"]
+                with open(log_file, "a", encoding="utf-8") as lf:
+                    ret = subprocess.run(cmd, stdout=lf, stderr=lf).returncode
                 if ret != 0:
-                    return False, f"Failed to download Chromium into {browsers_dir}."
-        except Exception as e:
-            return False, f"Error launching playwright install: {e}"
+                    return False, f"Failed to install browser engine package. See {log_file}."
+            except Exception as e:
+                return False, f"Error installing browser engine package: {e}"
 
-    print(f"\n[OK] Browser engine ready in {browsers_dir}.\n", flush=True)
-    return True, f"Chromium browser engine ready in {browsers_dir}."
+        if force or not is_chromium_installed():
+            if interactive:
+                print("  [*] Downloading Chromium browser engine (one-time setup)...", flush=True)
+            try:
+                env = os.environ.copy()
+                env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
+                cmd = [sys.executable, "-m", "playwright", "install", "chromium", "chromium-headless-shell"]
+                with open(log_file, "a", encoding="utf-8") as lf:
+                    ret = subprocess.run(cmd, env=env, stdout=lf, stderr=lf).returncode
+                if ret != 0:
+                    cmd_fallback = [sys.executable, "-m", "playwright", "install", "chromium"]
+                    with open(log_file, "a", encoding="utf-8") as lf:
+                        ret = subprocess.run(cmd_fallback, env=env, stdout=lf, stderr=lf).returncode
+                    if ret != 0:
+                        return False, f"Failed to download Chromium. See {log_file}."
+            except Exception as e:
+                return False, f"Error downloading Chromium: {e}"
+
+        return True, f"Chromium browser engine ready in {browsers_dir}."
+    finally:
+        try:
+            marker.unlink(missing_ok=True)
+        except Exception:
+            pass

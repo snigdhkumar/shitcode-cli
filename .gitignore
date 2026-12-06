@@ -32,3 +32,9 @@ screenshots/
 # Self-contained FFmpeg engine & temporary frames
 .bin/
 temp/
+
+# Downloaded isolated runtime
+resources/
+
+# Local standalone CLI workspace context & snapshots
+.shitcode/

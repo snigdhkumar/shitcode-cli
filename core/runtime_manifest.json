@@ -1,0 +1,34 @@
+{
+  "release_tag": "20261201",
+  "python_version": "3.12.16",
+  "platforms": {
+    "win32-x64": {
+      "filename": "cpython-3.12.16+20261201-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "952f83b16f7e8023bac5e1c48dba9e4c1b9a14d63341eb5433c05869093acb97",
+      "size_bytes": 22368953,
+      "python_rel": "python/python.exe"
+    },
+    "win32-arm64": {
+      "filename": "cpython-3.12.16+20261201-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "78595db52b1583c4be3491581ec4116a0973e3ec22a8f216b6675fbac544fdfd",
+      "size_bytes": 21392241,
+      "python_rel": "python/python.exe"
+    },
+    "linux-x64": {
+      "filename": "cpython-3.12.16+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617",
+      "size_bytes": 34812723,
+      "python_rel": "python/bin/python3"
+    },
+    "linux-arm64": {
+      "filename": "cpython-3.12.16+20261201-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "75e8448caee1ad84d8ed3b923e7f48046da746b5f944acc9ff0834b5d27d4f67",
+      "size_bytes": 29464985,
+      "python_rel": "python/bin/python3"
+    }
+  }
+}

@@ -11,6 +11,8 @@ from typing import Any, Optional
 from core.reporter import with_error_reporting
 from tools.browser.manager import (
     BrowserManager,
+    PROFILE_DIR,
+    SCREENSHOTS_DIR,
     has_gui_display,
     safe_print,
 )

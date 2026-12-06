@@ -61,7 +61,9 @@ from core.updater import (
     CLIENT_VERSION,
     PRODUCTION_GATEWAY_URL,
     UPDATE_CHECK_URL,
+    auto_update_if_needed,
     check_for_updates_sync,
+    consume_post_update_notice,
     execute_update_routine,
     is_newer_version,
     load_client_version,
@@ -105,6 +107,7 @@ from core.console import (
 )
 
 # Reverse tunnel and tool execution
+from core import ipc as ipc_bridge
 from core.tunnel import (
     confirm_tool_execution,
     execute_tool,
@@ -125,51 +128,224 @@ def print_banner(state: ClientState, client_version: str = CLIENT_VERSION, tools
 
 
 def main():
-    """Main CLI entrypoint with argument parsing and session launch."""
-    if len(sys.argv) > 1 and sys.argv[1].lower() in ("update", "upgrade"):
-        skip = any(arg.lower() in ("-y", "--yes") for arg in sys.argv[2:])
-        success = execute_update_routine(skip_prompt=skip)
-        sys.exit(0 if success else 1)
+    """Main CLI entrypoint with offline subcommand routing and session launch."""
+    # Pre-connection CLI subcommands (run offline without starting a WebSocket tunnel)
+    if len(sys.argv) > 1:
+        sub = sys.argv[1].lower()
+        sub_args = sys.argv[2:]
 
-    if len(sys.argv) > 1 and sys.argv[1].lower() == "browser":
-        from commands.handlers import handle_interactive_browser
-        subarg = " ".join(sys.argv[2:])
-        handle_interactive_browser(subarg)
-        sys.exit(0)
+        if sub in ("help", "-h", "--help"):
+            from commands.cli_commands import print_cli_help
+            sys.exit(print_cli_help(sub_args[0] if sub_args else None))
+
+        if sub in ("version", "-v", "--version"):
+            print(f"ShitCode CLI v{load_client_version()}")
+            sys.exit(0)
+
+        if sub in ("update", "upgrade"):
+            skip = any(arg.lower() in ("-y", "--yes") for arg in sub_args)
+            success = execute_update_routine(skip_prompt=skip)
+            sys.exit(0 if success else 1)
+
+        if sub == "browser":
+            from commands.handlers import handle_interactive_browser
+            handle_interactive_browser(" ".join(sub_args))
+            sys.exit(0)
+
+        if sub in ("path", "where", "dir"):
+            from commands.cli_commands import handle_path_command
+            sys.exit(handle_path_command())
+
+        if sub == "open":
+            from commands.cli_commands import handle_open_command
+            sys.exit(handle_open_command(sub_args))
+
+        if sub in ("skills", "skill"):
+            from commands.cli_commands import handle_skills_command
+            sys.exit(handle_skills_command(sub_args))
+
+        if sub == "tools":
+            handle_interactive_tools(tools_map=TOOLS_MAP)
+            sys.exit(0)
+
+        if sub in ("config", "info"):
+            from commands.cli_commands import handle_config_command
+            sys.exit(handle_config_command())
+
+        if sub == "token":
+            from commands.cli_commands import handle_token_command
+            sys.exit(handle_token_command(sub_args))
+
+        if sub == "workspace":
+            from commands.cli_commands import handle_workspace_command
+            sys.exit(handle_workspace_command(sub_args))
+
+        if sub == "uninstall":
+            from commands.cli_commands import handle_uninstall_command
+            sys.exit(handle_uninstall_command(sub_args))
+
+        # Support `shitcode .` or `shitcode <existing-folder>` to launch directly in that directory
+        if not sub.startswith("-"):
+            caller_cwd = os.environ.get("SHITCODE_CALLER_CWD") or os.getcwd()
+            raw_dir = sys.argv[1]
+            candidate = Path(caller_cwd).resolve() if raw_dir == "." else (
+                Path(raw_dir).expanduser().resolve()
+                if Path(raw_dir).expanduser().is_absolute()
+                else (Path(caller_cwd) / raw_dir).resolve()
+            )
+            if candidate.is_dir():
+                sys.argv = [sys.argv[0], "--workspace", str(candidate)] + sub_args
 
     parser = argparse.ArgumentParser(
         prog="shitcode",
-        description=f"{BOLD}{ORANGE}ShitCode Local Client Agent (v{CLIENT_VERSION}){RESET}\n"
-                    "Connects your local machine to ChatGPT, Claude, and external AI agents over a secure reverse tunnel.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=f"""{BOLD}examples:{RESET}
-  shitcode.bat                (Windows 1-Click)
-  ./shitcode.sh               (Linux 1-Click)
-  python shitcode.py
-  python shitcode.py update
-  python shitcode.py update -y
-  python shitcode.py --ask-permission
-  python shitcode.py --workspace ~/projects
-  python shitcode.py --token sc_client_...
-  python shitcode.py --reset-token
-
-{BOLD}dashboard:{RESET}
-  Get your Client Token and view active connections at: {CYAN}https://dashboard.shitcode.in{RESET}
-"""
+        add_help=False,
+        description=f"{BOLD}{ORANGE}ShitCode Local Client Agent (v{CLIENT_VERSION}){RESET}",
     )
     parser.add_argument("-t", "--token", help="Client Token from dashboard.shitcode.in (sc_client_...)")
     parser.add_argument("-w", "--workspace", help="Base workspace directory for file and terminal operations")
-    parser.add_argument("-p", "--ask-permission", action="store_true", help="Prompt for manual confirmation before executing shell commands or code")
+    parser.add_argument("-p", "--ask-permission", action="store_true", help="Prompt for manual confirmation before executing modifying tools")
+    parser.add_argument("--policy", choices=["auto", "workspace_only", "ask_everytime", "custom"], help="Set tool permission policy (auto | workspace_only | ask_everytime | custom)")
+    parser.add_argument("--dangerously-skip-permissions", action="store_true", help="Alias for --policy auto (auto-approve all tool calls without prompting)")
     parser.add_argument("--reset-token", action="store_true", help="Clear saved client token from config.json and prompt for a new one")
-    parser.add_argument("-v", "--version", action="version", version=f"ShitCode Client v{CLIENT_VERSION}")
+    parser.add_argument("--no-auto-update", action="store_true", help="Skip automatic GitHub update check on startup")
+    parser.add_argument("--no-tui", action="store_true", help="Run in classic line-based terminal mode instead of full-screen TUI")
+    parser.add_argument("--ipc-stdio", action="store_true", help="Run in structured NDJSON stdio IPC mode for the ShitCode Desktop App")
 
     args = parser.parse_args()
 
-    print_startup_intro()
+    if args.ipc_stdio:
+        ipc_bridge.enable_ipc_mode()
+        cfg = load_config()
+        raw_workspace = args.workspace or cfg.get("workspace_dir") or get_fallback_workspace()
+        if is_internal_client_path(raw_workspace):
+            raw_workspace = get_fallback_workspace()
+        workspace_path = str(Path(raw_workspace).resolve())
+        set_workspace_dir(workspace_path)
+        apply_workspace(workspace_path)
+
+        token = (
+            args.token
+            or cfg.get("client_token")
+            or cfg.get("device_token")
+            or os.getenv("SHITCODE_CLIENT_TOKEN")
+            or os.getenv("SHITCODE_DEVICE_TOKEN")
+            or ""
+        ).strip()
+        if not token:
+            ipc_bridge.emit("status", state="auth_required", message="Client token is required.")
+            sys.exit(2)
+        if args.token:
+            set_device_token(token)
+
+        ask_permission = bool(args.ask_permission or cfg.get("ask_permission", False))
+        tool_policy = str(cfg.get("tool_policy") or ("ask_everytime" if ask_permission else "auto"))
+        if args.ask_permission:
+            tool_policy = "ask_everytime"
+        ask_on_readonly = bool(cfg.get("ask_on_readonly", False))
+        default_timeout = int(cfg.get("default_timeout", 120) or 120)
+        from core.session_state import configure_session_options
+        configure_session_options(
+            max_context_chars=cfg.get("max_context_chars", 0),
+            auto_bootstrap=cfg.get("auto_bootstrap", True),
+        )
+        try:
+            asyncio.run(run_client_loop(
+                device_token=token,
+                workspace_dir=workspace_path,
+                ask_permission=(tool_policy == "ask_everytime"),
+                tool_policy=tool_policy,
+                ask_on_readonly=ask_on_readonly,
+                default_timeout=default_timeout,
+                tool_permissions=cfg.get("tool_permissions") if isinstance(cfg.get("tool_permissions"), dict) else {},
+            ))
+        except KeyboardInterrupt:
+            pass
+        return
+
+    consume_post_update_notice()
+
     cfg = load_config()
 
     if args.reset_token:
         reset_device_token()
+        cfg = load_config()
+
+    ask_permission = bool(args.ask_permission or cfg.get("ask_permission", False))
+    tool_policy = str(cfg.get("tool_policy") or ("ask_everytime" if ask_permission else "auto"))
+    if args.dangerously_skip_permissions:
+        tool_policy = "auto"
+    elif args.policy:
+        tool_policy = args.policy
+    elif args.ask_permission:
+        tool_policy = "ask_everytime"
+
+    from core.session_state import configure_session_options
+    configure_session_options(
+        max_context_chars=cfg.get("max_context_chars", 0),
+        auto_bootstrap=cfg.get("auto_bootstrap", True),
+    )
+
+    # Launch OpenCode-style full-screen Textual TUI by default on interactive TTYs
+    use_tui = (not args.no_tui) and sys.stdin.isatty() and sys.stdout.isatty()
+    if use_tui:
+        try:
+            from ui.app import ShitCodeTUI
+        except Exception:
+            use_tui = False
+
+    if use_tui:
+        raw_workspace = args.workspace or cfg.get("workspace_dir") or ""
+        if not raw_workspace or is_internal_client_path(raw_workspace):
+            raw_workspace = get_fallback_workspace()
+        workspace_path = str(Path(raw_workspace).resolve())
+        set_workspace_dir(workspace_path)
+        apply_workspace(workspace_path)
+
+        token = (
+            args.token
+            or ("" if args.reset_token else (
+                cfg.get("client_token")
+                or cfg.get("device_token")
+                or os.getenv("SHITCODE_CLIENT_TOKEN")
+                or os.getenv("SHITCODE_DEVICE_TOKEN")
+                or ""
+            ))
+        ).strip()
+        if args.token:
+            set_device_token(token)
+
+        app = ShitCodeTUI(
+            token=token,
+            workspace_dir=workspace_path,
+            tool_policy=tool_policy,
+            ask_on_readonly=bool(cfg.get("ask_on_readonly", False)),
+            default_timeout=int(cfg.get("default_timeout", 120) or 120),
+            tool_permissions=cfg.get("tool_permissions") if isinstance(cfg.get("tool_permissions"), dict) else {},
+        )
+        try:
+            app.run()
+        except KeyboardInterrupt:
+            pass
+        if getattr(app, "_restart_requested", False):
+            import subprocess
+            relaunch_cmd = [sys.executable, str(ROOT_DIR / "shitcode.py"), *sys.argv[1:]]
+            if os.name == "nt":
+                sys.exit(subprocess.call(relaunch_cmd))
+            else:
+                os.execv(sys.executable, relaunch_cmd)
+        return
+
+    if not args.no_auto_update:
+        if auto_update_if_needed():
+            try:
+                if sys.stdin.isatty():
+                    input(f"{DIM}Press Enter to close and restart ShitCode CLI...{RESET}")
+            except (KeyboardInterrupt, EOFError):
+                pass
+            sys.exit(0)
+
+    print_startup_intro()
+    if args.reset_token:
         print(f"\n{GREEN}[+] Stored client token cleared from config.json.{RESET}")
 
     raw_workspace = args.workspace or cfg.get("workspace_dir") or ""
@@ -212,13 +388,15 @@ def main():
             set_device_token(token)
             print(f"{GREEN}[+] Client token saved to config.json!{RESET}")
 
-    ask_permission = args.ask_permission or cfg.get("ask_permission", False)
-
     try:
         asyncio.run(run_client_loop(
             device_token=token,
             workspace_dir=str(Path(workspace_path).resolve()),
-            ask_permission=ask_permission,
+            ask_permission=(tool_policy == "ask_everytime"),
+            tool_policy=tool_policy,
+            ask_on_readonly=bool(cfg.get("ask_on_readonly", False)),
+            default_timeout=int(cfg.get("default_timeout", 120) or 120),
+            tool_permissions=cfg.get("tool_permissions") if isinstance(cfg.get("tool_permissions"), dict) else {},
         ))
     except KeyboardInterrupt:
         print(f"\n\n{DIM}[*] ShitCode Client stopped by user.{RESET}")

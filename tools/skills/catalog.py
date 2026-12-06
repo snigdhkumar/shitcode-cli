@@ -8,10 +8,10 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from core.config import DATA_DIR, ROOT_DIR
 from core.reporter import with_error_reporting
 
-ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-SKILLS_DIR = ROOT_DIR / "skills"
+SKILLS_DIR = DATA_DIR / "skills"
 SKILLS_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -62,7 +62,7 @@ def skills_list(category: Optional[str] = None) -> str:
                 "name": skill_name,
                 "category": skill_cat,
                 "description": desc or "Custom skill procedure",
-                "path": str(skill_file.relative_to(ROOT_DIR)).replace("\\", "/"),
+                "path": str(skill_file.relative_to(DATA_DIR)).replace("\\", "/"),
             })
         except Exception:
             continue

@@ -23,10 +23,12 @@ from tools.browser.locators import get_page_hints, smart_locate
 
 logger = logging.getLogger("shitcode.tools.browser.manager")
 
-# Workspace root & browser data directories
+# Workspace root & browser data directories (respect SHITCODE_DATA_DIR in packaged Electron mode)
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-PROFILE_DIR = ROOT_DIR / ".browser_profile"
-SCREENSHOTS_DIR = ROOT_DIR / "screenshots"
+_DATA_DIR_ENV = os.environ.get("SHITCODE_DATA_DIR", "").strip()
+DATA_ROOT = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else ROOT_DIR
+PROFILE_DIR = Path(os.environ.get("SHITCODE_BROWSER_PROFILE_DIR", "").strip() or (DATA_ROOT / ".browser_profile"))
+SCREENSHOTS_DIR = Path(os.environ.get("SHITCODE_SCREENSHOTS_DIR", "").strip() or (DATA_ROOT / "screenshots"))
 
 
 def has_gui_display() -> bool:
@@ -328,8 +330,27 @@ class BrowserManager:
 
             if channel:
                 kwargs["channel"] = channel
+            else:
+                # If Playwright's exact revision isn't present in .browsers/, reuse any existing installed Chromium binary
+                try:
+                    browsers_dir = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or (ROOT_DIR / ".browsers"))
+                    if browsers_dir.exists():
+                        exe_name = "chrome.exe" if sys.platform == "win32" else "chrome"
+                        found_bins = sorted(browsers_dir.glob(f"chromium-*/**/{exe_name}"), reverse=True)
+                        if found_bins and not headless:
+                            kwargs["executable_path"] = str(found_bins[0])
+                except Exception:
+                    pass
 
-            return await self._playwright.chromium.launch_persistent_context(**kwargs)
+            ctx = await self._playwright.chromium.launch_persistent_context(**kwargs)
+            if not headless:
+                try:
+                    pages = ctx.pages
+                    if pages:
+                        await pages[0].bring_to_front()
+                except Exception:
+                    pass
+            return ctx
 
         def is_missing_binary_err(err: Exception) -> bool:
             msg = str(err).lower()

@@ -22,6 +22,23 @@ logger = logging.getLogger("mcp_new.terminal.shell")
 _IS_WINDOWS = platform.system() == "Windows"
 _CURRENT_WORKDIR: str = os.getcwd()
 _WORKDIR_LOCK = threading.Lock()
+_SUBPROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if _IS_WINDOWS else 0
+
+
+def set_workdir(path_str: str) -> str:
+    """Update the terminal module's active working directory thread-safely."""
+    global _CURRENT_WORKDIR
+    resolved = str(Path(path_str).resolve())
+    if os.path.isdir(resolved):
+        with _WORKDIR_LOCK:
+            _CURRENT_WORKDIR = resolved
+    return _CURRENT_WORKDIR
+
+
+def get_workdir() -> str:
+    """Return the terminal module's current working directory."""
+    with _WORKDIR_LOCK:
+        return _CURRENT_WORKDIR
 
 
 def _get_shell_cmd(command: str) -> list[str]:
@@ -124,10 +141,12 @@ def terminal(
             proc = subprocess.Popen(
                 shell_cmd,
                 cwd=effective_workdir,
+                stdin=subprocess.DEVNULL,
                 stdout=out_handle,
                 stderr=subprocess.STDOUT,
                 env=clean_env,
                 shell=False,
+                creationflags=_SUBPROCESS_FLAGS,
             )
             register_background_process(session_id, proc, command, log_file)
             return (
@@ -150,6 +169,7 @@ def terminal(
         proc = subprocess.run(
             shell_cmd,
             cwd=effective_workdir,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=clean_env,
@@ -158,6 +178,7 @@ def terminal(
             encoding="utf-8",
             errors="replace",
             shell=False,
+            creationflags=_SUBPROCESS_FLAGS,
         )
 
         output = proc.stdout

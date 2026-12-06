@@ -1,67 +1,40 @@
 # ShitCode CLI
 
-ShitCode Local Client Agent connects your local computer to AI assistants (ChatGPT, Claude Desktop, Cursor, and custom LLM agents) through an outbound-only WebSocket reverse tunnel.
+Connect ChatGPT, Claude, Gemini, or Grok to your Windows or Linux computer.
 
-Zero open ports, zero port forwarding, with native Windows (PowerShell) and Linux (Bash) execution.
+## Install
+
+### Windows (PowerShell)
+```powershell
+irm https://shitcode.in/cli.ps1 | iex
+```
+
+### Linux (Terminal)
+```bash
+curl -fsSL https://shitcode.in/cli.sh | bash
+```
 
 ## Quick Start
 
-### Windows
-```cmd
-git clone https://github.com/snigdhkumar/shitcode-cli
-cd shitcode-cli
-shitcode.bat
-```
+1. Sign in at [dashboard.shitcode.in](https://dashboard.shitcode.in) and copy your **Client Token**.
+2. Run `shitcode` from any project folder and paste your token when prompted.
+3. Add `https://api.shitcode.in/mcp` as an MCP connector in your AI assistant.
 
-### Linux
-```bash
-git clone https://github.com/snigdhkumar/shitcode-cli
-cd shitcode-cli
-chmod +x shitcode.sh
-./shitcode.sh
-```
-
-## Setup & Authentication
-
-1. Open your ShitCode Dashboard at [https://dashboard.shitcode.in](https://dashboard.shitcode.in)
-2. Go to **Devices** and copy your permanent **Client Token** (`sc_client_...`)
-3. On first run, paste your client token when prompted. It will be stored locally in `config.json`.
-4. Choose your project workspace directory when prompted.
-
-## CLI Commands
-
-Inside the interactive terminal:
-- `browser <cmd>`: Control browser engine (`browser open [url]`, `close`, `status`, `install`).
-- `update [-y]`: Update client to the latest version via Git.
-- `workspace <path>`: Switch project folder live without restarting.
-- `perm`: Toggle between Auto-Approve and Interactive Approval.
-- `status`: View live connection uptime, session ID, and ping.
-- `tools`: List all 26 available tools and dynamic descriptions.
-- `token`: View masked active device token.
-- `reset`: Reset active device token and configure a new one.
-- `clear`: Clear screen and re-render status banner.
-- `help`: Show cheat sheet.
-- `quit`: Safely disconnect and exit.
-
-## Updating
-
-To update ShitCode CLI to the latest release:
+## Commands
 
 ```bash
-python shitcode.py update
+shitcode              # Start interactive terminal UI
+shitcode .            # Start in the current folder
+shitcode help         # Show all CLI commands
+shitcode skills       # Manage custom skills
+shitcode uninstall    # Uninstall ShitCode CLI
 ```
 
-To update directly without confirmation:
-```bash
-python shitcode.py update -y
-```
+In-session slash commands: `/diff`, `/skills`, `/browser`, `/screenshots`, `/permissions`, `/context`, `/update`, `/about`.
 
-Or run `update` or `update -y` inside the active CLI session.
+## Links
 
-> Note: Updating preserves your saved `config.json` and custom `skills/`.
-
-## Architecture & Security
-
-- **Outbound-only connection**: Client dials outward to `wss://api.shitcode.in/ws/client`. No listening ports are exposed on your network.
-- **Interactive Approval Mode**: Option `--ask-permission` prompts for confirmation before modifying actions or shell commands execute.
-- **Config Privacy**: `config.json` is strictly ignored by Git and never uploaded or shared.
+- **Website:** [https://shitcode.in](https://shitcode.in)
+- **Downloads:** [https://shitcode.in/download/](https://shitcode.in/download/)
+- **Setup Guide:** [https://shitcode.in/tutorial/](https://shitcode.in/tutorial/)
+- **Dashboard:** [https://dashboard.shitcode.in](https://dashboard.shitcode.in)
