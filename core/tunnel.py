@@ -333,19 +333,32 @@ def _requires_approval(tool_name: str, arguments: Dict[str, Any], state: ClientS
 
 def _resolve_tool_permission(tool_name: str, arguments: Dict[str, Any], state: ClientState) -> str:
     """Resolve effective permission ('allow' | 'ask' | 'disallow').
-    - 'auto': never asks (always allow)
-    - 'workspace_only': auto-allows read-only & in-workspace edits, asks for others
-    - 'ask_everytime': asks for all tools (including read-only tools)
-    - 'custom': follows strictly user-configured per-tool rules in state.tool_permissions (unset -> allow)
+    - Explicit per-tool rules in state.tool_permissions ('allow' | 'ask' | 'disallow') ALWAYS take precedence.
+    - When a tool has no explicit override (Default):
+      - 'auto': always allow
+      - 'workspace_only': allow read-only & in-workspace file edits, ask for outside edits & shell/desktop/browser mutations
+      - 'ask_everytime': ask for all tools (including read-only tools)
+      - 'custom': unset tools default to allow so only explicitly configured tools ask or are blocked
     """
-    policy = (getattr(state, "tool_policy", "") or ("ask_everytime" if state.ask_permission else "auto")).lower()
-    if policy == "custom":
-        overrides = getattr(state, "tool_permissions", None) or {}
-        override = str(overrides.get(tool_name, "")).lower().strip()
-        if override in ("allow", "ask", "disallow"):
-            return override
-        return "allow"
+    overrides = getattr(state, "tool_permissions", None) or {}
+    override = str(overrides.get(tool_name, "")).lower().strip()
+    if override in ("allow", "ask", "disallow"):
+        return override
     return "ask" if _requires_approval(tool_name, arguments, state) else "allow"
+
+
+async def _wait_or_reconnect(state: ClientState, seconds: float) -> None:
+    """Sleep up to `seconds`, waking immediately if state.reconnect_event is triggered."""
+    ev = getattr(state, "reconnect_event", None)
+    if ev is None:
+        await asyncio.sleep(seconds)
+        return
+    try:
+        await asyncio.wait_for(ev.wait(), timeout=seconds)
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        ev.clear()
 
 
 def _ui_emit(_client_state: Any, _event_type: str, /, **payload: Any) -> None:
@@ -843,6 +856,11 @@ async def run_client_loop(
             default_timeout=max(10, min(int(default_timeout or 120), 120)),
         )
 
+    if getattr(state, "reconnect_event", None) is None:
+        state.reconnect_event = asyncio.Event()
+    else:
+        state.reconnect_event.clear()
+
     console_task: Optional[asyncio.Task] = None
     if ipc_bridge.is_enabled():
         console_task = asyncio.create_task(ipc_bridge.ipc_stdin_loop(state))
@@ -983,6 +1001,14 @@ async def run_client_loop(
                     state.ws_connected = True
                     state.ws_status = "connected"
                     state.ws_disconnect_reason = ""
+                    if state.user_email and state.user_email != "user":
+                        try:
+                            _cfg = load_config()
+                            if _cfg.get("user_email") != state.user_email:
+                                _cfg["user_email"] = state.user_email
+                                save_config(_cfg)
+                        except Exception:
+                            pass
                     had_connection_once = True
                     session_established = True
                     ping_task = asyncio.create_task(keepalive_ping())
@@ -1180,7 +1206,13 @@ async def run_client_loop(
                 if ipc_bridge.is_enabled() or getattr(state, "tui_mode", False):
                     ipc_bridge.emit("status", state="superseded", code=4009, message="Another client instance connected with this token.")
                     _ui_emit(state, "status", state="superseded", code=4009, message="Another client instance connected with this token. Use /reconnect to take over.")
-                    await asyncio.sleep(5)
+                    await _wait_or_reconnect(state, 5)
+                    if state.reconnect_with_new_token:
+                        current_token = state.reconnect_with_new_token
+                        state.reconnect_with_new_token = None
+                    if getattr(state, "force_reconnect", False):
+                        state.force_reconnect = False
+                    backoff = 0
                     continue
                 print(f"\n{YELLOW}╭────────────────────────────────────────────────────────────────────────╮{RESET}")
                 print(f"{YELLOW}│{RESET} {BOLD}{YELLOW}Session Superseded (Code 4009){RESET}                                      {YELLOW}│{RESET}")
@@ -1201,7 +1233,13 @@ async def run_client_loop(
 
             elif cc.code == 4429:
                 print(f"\n{YELLOW}[!] Connection rate limit reached ({cc.reason}). Cooling down for 30s...{RESET}")
-                await asyncio.sleep(30)
+                await _wait_or_reconnect(state, 30)
+                if state.reconnect_with_new_token:
+                    current_token = state.reconnect_with_new_token
+                    state.reconnect_with_new_token = None
+                if getattr(state, "force_reconnect", False):
+                    state.force_reconnect = False
+                backoff = 0
                 continue
 
             else:
@@ -1239,8 +1277,16 @@ async def run_client_loop(
                 delay = round(backoff + jitter, 1)
                 _ui_emit(state, "log", level="info", message=f"Reconnecting in {delay}s...")
                 _cprint(state, f"{DIM}[*] Reconnecting in {delay}s... (Press Ctrl+C to cancel){RESET}")
-                await asyncio.sleep(delay)
-                backoff = min(backoff * 2, 20)
+                await _wait_or_reconnect(state, delay)
+                if state.reconnect_with_new_token:
+                    current_token = state.reconnect_with_new_token
+                    state.reconnect_with_new_token = None
+                    backoff = 0
+                elif getattr(state, "force_reconnect", False):
+                    state.force_reconnect = False
+                    backoff = 0
+                else:
+                    backoff = min(backoff * 2, 20)
             else:
                 backoff = 1
 

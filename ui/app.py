@@ -257,13 +257,17 @@ class ShitCodeTUI(App[None]):
             st_widget.label = Text("✕ OFFLINE")
             st_widget.add_class("status-offline")
 
-        # Show real computer name (never "Local PC")
+        # Show real computer name + live authenticated email
         comp_name = (self.state.device_name or "").strip()
         if not comp_name or comp_name.lower() == "local pc":
             comp_name = socket.gethostname()
         ident_w = self.query_one("#header-identity", Static)
-        if w >= 112 and self.state.user_email and self.state.user_email != "user":
+        has_email = bool(self.state.user_email and self.state.user_email != "user")
+        if w >= 112 and has_email:
             ident_w.update(escape(f"{comp_name} ({truncate_name(self.state.user_email, 24)})"))
+            ident_w.display = True
+        elif w >= 96 and has_email:
+            ident_w.update(escape(f"{truncate_name(comp_name, 10)} ({truncate_name(self.state.user_email, 18)})"))
             ident_w.display = True
         elif w >= 84:
             ident_w.update(escape(truncate_name(comp_name, 16)))
@@ -324,6 +328,12 @@ class ShitCodeTUI(App[None]):
         feed = self.query_one(ActivityFeed)
 
         if etype == "status":
+            if ev.get("user_email"):
+                self.state.user_email = str(ev["user_email"])
+            if ev.get("device_name"):
+                self.state.device_name = str(ev["device_name"])
+            if ev.get("session_id"):
+                self.state.session_id = str(ev["session_id"])
             self._refresh_header()
             msg = ev.get("message")
             st = ev.get("state")
@@ -434,6 +444,10 @@ class ShitCodeTUI(App[None]):
             if resolve_bus:
                 if new_tok:
                     self._token = new_tok
+                    set_device_token(new_tok)
+                    self.state.user_email = "user"
+                    self.state.session_id = ""
+                    self.state.ws_connected = False
                     self.state.ws_status = "connecting"
                     self._refresh_header()
                 self._ui_bus.resolve_token(new_tok)
@@ -442,17 +456,9 @@ class ShitCodeTUI(App[None]):
                 if required:
                     self.exit()
                 return
-            self._token = new_tok
             set_device_token(new_tok)
-            self.state.ws_status = "connecting" if start_tunnel_after else "offline"
-            self._refresh_header()
-            self.query_one(ActivityFeed).add_log("Client Token updated in config.json.", level="info")
-            if start_tunnel_after:
-                self._start_tunnel()
-            else:
-                self.state.reconnect_with_new_token = new_tok
-                if self.state.ws:
-                    asyncio.create_task(self.state.ws.close())
+            self.query_one(ActivityFeed).add_log("Client Token updated in config.json. Reconnecting…", level="info")
+            self._reconnect_now(new_token=new_tok)
 
         self.push_screen(TokenModal(current_masked=masked, reason=reason, required=required), _on_token)
 
@@ -672,11 +678,39 @@ class ShitCodeTUI(App[None]):
 
         self.push_screen(WorkspaceModal(self.state.workspace_dir), _on_ws)
 
-    def _force_reconnect(self) -> None:
+    def _reconnect_now(self, new_token: Optional[str] = None) -> None:
+        if new_token is not None:
+            self._token = new_token.strip()
+            self.state.reconnect_with_new_token = self._token
+            self.state.user_email = "user"
+            self.state.session_id = ""
+        if not self._token:
+            self._prompt_token_modal(reason="Enter your Client Token to connect.")
+            return
+        self.state.is_running = True
         self.state.force_reconnect = True
+        self.state.ws_connected = False
+        self.state.ws_status = "connecting"
+        self._refresh_header()
+        pending = self.query_one(DiffPanel).refresh_changes()
+        self.query_one(SessionSidebar).refresh_summary(self.state, pending)
+
+        if self._tunnel_task is None or self._tunnel_task.done():
+            if self._connect_tunnel:
+                self._start_tunnel()
+            return
+
+        if getattr(self.state, "reconnect_event", None) is not None:
+            self.state.reconnect_event.set()
         if self.state.ws:
-            asyncio.create_task(self.state.ws.close())
-        self.query_one(ActivityFeed).add_log("Reconnecting to ShitCode Cloud Gateway...", level="info")
+            try:
+                asyncio.create_task(self.state.ws.close())
+            except Exception:
+                pass
+
+    def _force_reconnect(self) -> None:
+        self.query_one(ActivityFeed).add_log("Reconnecting to ShitCode Cloud Gateway…", level="info")
+        self._reconnect_now()
 
     def _mark_update_ready(self, new_version: str) -> None:
         self._update_ready_version = new_version

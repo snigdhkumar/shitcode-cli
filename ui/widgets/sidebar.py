@@ -41,6 +41,7 @@ class SessionSidebar(VerticalScroll):
 
         with Vertical(classes="sb-section"):
             yield Static("CONNECTION", classes="sb-title")
+            yield Static("", id="sb-account-val", classes="sb-muted")
             yield Static("", id="sb-session-val", classes="sb-muted")
             yield Button(Text("Client Token…"), id="sb-btn-token", classes="sb-link-btn")
             yield Button(Text("Reconnect"), id="sb-btn-reconnect", classes="sb-link-btn")
@@ -110,9 +111,19 @@ class SessionSidebar(VerticalScroll):
             f"Tool Rules ({overrides_cnt} custom)" if overrides_cnt else "Tool Rules…"
         )
 
-        # 6. Session ID (never show "initializing" — only display once connected)
+        # 6. Account email & Session ID (only display once connected)
+        email = str(getattr(state, "user_email", "") or "").strip()
         sid = str(getattr(state, "session_id", "") or "").strip()
         is_conn = bool(getattr(state, "ws_connected", False))
+
+        acc_w = self.query_one("#sb-account-val", Static)
+        if is_conn and email and email != "user":
+            acc_w.update(escape(truncate_name(email, 26)))
+            acc_w.display = True
+        else:
+            acc_w.update("")
+            acc_w.display = False
+
         sid_w = self.query_one("#sb-session-val", Static)
         if is_conn and sid and sid.lower() != "initializing":
             sid_w.update(f"ID: {escape(sid[:18])}")

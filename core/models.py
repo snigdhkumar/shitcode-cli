@@ -77,3 +77,4 @@ class ClientState:
     tui_mode: bool = False
     pending_perm_info: Optional[Dict[str, Any]] = None
     ui_bus: Optional[Any] = None
+    reconnect_event: Optional[asyncio.Event] = None
