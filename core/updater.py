@@ -281,6 +281,7 @@ def execute_update_routine(
         if not quiet:
             print(f"\n{GREEN}[+] ShitCode CLI successfully updated to v{new_ver}!{RESET}")
             print(f"{CYAN}    What's new: https://shitcode.in/changelog/{RESET}")
+            print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}")
         return True
 
     if not quiet:
@@ -425,15 +426,18 @@ def execute_update_routine(
     if not quiet:
         print(f"\n{GREEN}[+] ShitCode CLI successfully updated to v{new_ver}!{RESET}")
         print(f"{CYAN}    What's new: https://shitcode.in/changelog/{RESET}")
+        print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}")
     return True
 
 
-def consume_post_update_notice(root_dir: Optional[Path] = None) -> None:
-    """If the CLI was just updated on the previous launch, show a one-time changelog notice."""
+def consume_post_update_notice(root_dir: Optional[Path] = None, silent: bool = False) -> Optional[str]:
+    """If the CLI was just updated on the previous launch, show a one-time changelog & issues notice.
+    Returns the updated version string if a notice was consumed, else None.
+    """
     base_dir = root_dir or ROOT_DIR
     marker = base_dir / ".just_updated"
     if not marker.is_file():
-        return
+        return None
     ver = load_client_version(base_dir)
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
@@ -445,8 +449,11 @@ def consume_post_update_notice(root_dir: Optional[Path] = None) -> None:
         marker.unlink(missing_ok=True)
     except Exception:
         pass
-    print(f"\n{BOLD}{GREEN}[✓] Update finished! Now running ShitCode CLI v{ver}.{RESET}", flush=True)
-    print(f"{CYAN}    Check out what's new: https://shitcode.in/changelog/{RESET}\n", flush=True)
+    if not silent:
+        print(f"\n{BOLD}{GREEN}[✓] Update finished! Now running ShitCode CLI v{ver}.{RESET}", flush=True)
+        print(f"{CYAN}    Check out what's new: https://shitcode.in/changelog/{RESET}", flush=True)
+        print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}\n", flush=True)
+    return ver
 
 
 def _write_post_update_marker(base_dir: Path, version: str) -> None:
@@ -489,7 +496,8 @@ def auto_update_if_needed(root_dir: Optional[Path] = None) -> bool:
         new_ver = load_client_version(base_dir)
         _write_post_update_marker(base_dir, new_ver)
         print(f"\n{BOLD}{GREEN}[✓] Update ready (v{new_ver})! Please restart ShitCode CLI to apply.{RESET}", flush=True)
-        print(f"{CYAN}    Check out the changelog: https://shitcode.in/changelog/{RESET}\n", flush=True)
+        print(f"{CYAN}    Check out the changelog: https://shitcode.in/changelog/{RESET}", flush=True)
+        print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}\n", flush=True)
         return True
     print(f"{YELLOW}[!] Auto-update skipped; continuing with v{cur_ver}.{RESET}\n", flush=True)
     return False

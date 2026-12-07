@@ -74,7 +74,15 @@ def ensure_ffmpeg_installed() -> Tuple[bool, str, bool]:
     """
     existing = get_existing_ffmpeg_path()
     if existing:
-        return True, existing, False
+        try:
+            proc = subprocess.run([existing, "-version"], capture_output=True, text=True, timeout=5)
+            if proc.returncode == 0:
+                return True, existing, False
+        except Exception as run_err:
+            from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+            if is_smart_app_control_error(run_err):
+                return False, format_smart_app_control_help("ffmpeg.exe"), False
+            return False, f"FFmpeg binary could not run ({existing}): {run_err}", False
 
     print(f"\n{'='*64}", flush=True)
     print("  [*] ShitCode Video Engine: Initializing Universal FFmpeg Setup", flush=True)

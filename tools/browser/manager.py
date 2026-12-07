@@ -445,11 +445,20 @@ class BrowserManager:
 
         try:
             from playwright.async_api import async_playwright
-        except ImportError:
-            return {"success": False, "error": "Playwright module not found after setup."}
+        except Exception as imp_err:
+            from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+            if is_smart_app_control_error(imp_err):
+                return {"success": False, "error": format_smart_app_control_help("Playwright/_greenlet.pyd")}
+            return {"success": False, "error": f"Playwright module unavailable: {imp_err}"}
 
         if self._playwright is None:
-            self._playwright = await async_playwright().start()
+            try:
+                self._playwright = await async_playwright().start()
+            except Exception as start_err:
+                from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+                if is_smart_app_control_error(start_err):
+                    return {"success": False, "error": format_smart_app_control_help("Playwright/_greenlet.pyd")}
+                return {"success": False, "error": f"Failed to start Playwright engine: {start_err}"}
 
         try:
             self._context, self._is_headless = await self._launch_browser(headless_preference=headless)

@@ -215,40 +215,40 @@ def main():
 
     if args.ipc_stdio:
         ipc_bridge.enable_ipc_mode()
-        cfg = load_config()
-        raw_workspace = args.workspace or cfg.get("workspace_dir") or get_fallback_workspace()
-        if is_internal_client_path(raw_workspace):
-            raw_workspace = get_fallback_workspace()
-        workspace_path = str(Path(raw_workspace).resolve())
-        set_workspace_dir(workspace_path)
-        apply_workspace(workspace_path)
-
-        token = (
-            args.token
-            or cfg.get("client_token")
-            or cfg.get("device_token")
-            or os.getenv("SHITCODE_CLIENT_TOKEN")
-            or os.getenv("SHITCODE_DEVICE_TOKEN")
-            or ""
-        ).strip()
-        if not token:
-            ipc_bridge.emit("status", state="auth_required", message="Client token is required.")
-            sys.exit(2)
-        if args.token:
-            set_device_token(token)
-
-        ask_permission = bool(args.ask_permission or cfg.get("ask_permission", False))
-        tool_policy = str(cfg.get("tool_policy") or ("ask_everytime" if ask_permission else "auto"))
-        if args.ask_permission:
-            tool_policy = "ask_everytime"
-        ask_on_readonly = bool(cfg.get("ask_on_readonly", False))
-        default_timeout = int(cfg.get("default_timeout", 120) or 120)
-        from core.session_state import configure_session_options
-        configure_session_options(
-            max_context_chars=cfg.get("max_context_chars", 0),
-            auto_bootstrap=cfg.get("auto_bootstrap", True),
-        )
         try:
+            cfg = load_config()
+            raw_workspace = args.workspace or cfg.get("workspace_dir") or get_fallback_workspace()
+            if is_internal_client_path(raw_workspace):
+                raw_workspace = get_fallback_workspace()
+            workspace_path = str(Path(raw_workspace).resolve())
+            set_workspace_dir(workspace_path)
+            apply_workspace(workspace_path)
+
+            token = (
+                args.token
+                or cfg.get("client_token")
+                or cfg.get("device_token")
+                or os.getenv("SHITCODE_CLIENT_TOKEN")
+                or os.getenv("SHITCODE_DEVICE_TOKEN")
+                or ""
+            ).strip()
+            if not token:
+                ipc_bridge.emit("status", state="auth_required", message="Client token is required.")
+                sys.exit(2)
+            if args.token:
+                set_device_token(token)
+
+            ask_permission = bool(args.ask_permission or cfg.get("ask_permission", False))
+            tool_policy = str(cfg.get("tool_policy") or ("ask_everytime" if ask_permission else "auto"))
+            if args.ask_permission:
+                tool_policy = "ask_everytime"
+            ask_on_readonly = bool(cfg.get("ask_on_readonly", False))
+            default_timeout = int(cfg.get("default_timeout", 120) or 120)
+            from core.session_state import configure_session_options
+            configure_session_options(
+                max_context_chars=cfg.get("max_context_chars", 0),
+                auto_bootstrap=cfg.get("auto_bootstrap", True),
+            )
             asyncio.run(run_client_loop(
                 device_token=token,
                 workspace_dir=workspace_path,
@@ -260,9 +260,17 @@ def main():
             ))
         except KeyboardInterrupt:
             pass
+        except Exception as ipc_exc:
+            from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+            if is_smart_app_control_error(ipc_exc):
+                ipc_bridge.emit("status", state="smart_app_control", message=format_smart_app_control_help())
+                sys.exit(3)
+            raise
         return
 
-    consume_post_update_notice()
+    # Launch OpenCode-style full-screen Textual TUI by default on interactive TTYs
+    use_tui = (not args.no_tui) and sys.stdin.isatty() and sys.stdout.isatty()
+    just_updated_ver = consume_post_update_notice(silent=use_tui)
 
     cfg = load_config()
 
@@ -285,13 +293,16 @@ def main():
         auto_bootstrap=cfg.get("auto_bootstrap", True),
     )
 
-    # Launch OpenCode-style full-screen Textual TUI by default on interactive TTYs
-    use_tui = (not args.no_tui) and sys.stdin.isatty() and sys.stdout.isatty()
+    # Verify Textual TUI imports cleanly on interactive TTYs
     if use_tui:
         try:
             from ui.app import ShitCodeTUI
         except Exception:
             use_tui = False
+            if just_updated_ver:
+                print(f"\n{BOLD}{GREEN}[✓] Update finished! Now running ShitCode CLI v{just_updated_ver}.{RESET}", flush=True)
+                print(f"{CYAN}    Check out what's new: https://shitcode.in/changelog/{RESET}", flush=True)
+                print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}\n", flush=True)
 
     if use_tui:
         raw_workspace = args.workspace or cfg.get("workspace_dir") or ""
@@ -321,6 +332,7 @@ def main():
             ask_on_readonly=bool(cfg.get("ask_on_readonly", False)),
             default_timeout=int(cfg.get("default_timeout", 120) or 120),
             tool_permissions=cfg.get("tool_permissions") if isinstance(cfg.get("tool_permissions"), dict) else {},
+            just_updated_version=just_updated_ver,
         )
         try:
             app.run()
@@ -328,6 +340,10 @@ def main():
             pass
         if getattr(app, "_restart_requested", False):
             import subprocess
+            bat_path = ROOT_DIR / "shitcode.bat"
+            if os.name == "nt" and bat_path.is_file():
+                relaunch_cmd = ["cmd.exe", "/c", str(bat_path), *sys.argv[1:]]
+                sys.exit(subprocess.call(relaunch_cmd))
             relaunch_cmd = [sys.executable, str(ROOT_DIR / "shitcode.py"), *sys.argv[1:]]
             if os.name == "nt":
                 sys.exit(subprocess.call(relaunch_cmd))
@@ -345,6 +361,18 @@ def main():
             sys.exit(0)
 
     print_startup_intro()
+    try:
+        from core.notices import fetch_active_notice
+        _notice = fetch_active_notice("cli", timeout=2.5)
+        if _notice:
+            _ntitle = _notice.get("title") or "Notice"
+            _nmsg = _notice.get("message") or ""
+            _nurl = _notice.get("url") or ""
+            print(f"{YELLOW}[!] {_ntitle}: {_nmsg}{RESET}")
+            if _nurl:
+                print(f"{CYAN}    {_nurl}{RESET}\n")
+    except Exception:
+        pass
     if args.reset_token:
         print(f"\n{GREEN}[+] Stored client token cleared from config.json.{RESET}")
 

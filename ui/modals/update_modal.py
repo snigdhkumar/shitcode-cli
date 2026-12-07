@@ -68,7 +68,9 @@ class UpdateModal(ModalScreen[Optional[str]]):
                 f"Current Version:  [bold]v{escape(CLIENT_VERSION)}[/bold]\n"
                 f"Installed Ready:  [#4cc38a]v{escape(self._installed_version)}[/]\n"
                 f"Auto-Update:      {'[#4cc38a]ON[/]' if self._auto_update else '[dim]OFF[/dim]'}\n"
-                f"Status:           [#4cc38a]Update installed — click Restart CLI to apply.[/]"
+                f"Status:           [#4cc38a]Update installed — click Restart CLI to apply.[/]\n"
+                f"Changelog:        [cyan]https://shitcode.in/changelog/[/cyan]\n"
+                f"Issues / Fixes:   [dim]If you face any issues using this update, visit https://shitcode.in/issues[/dim]"
             )
         else:
             self.run_worker(self._check_updates(auto_install_if_enabled=False), exclusive=True)
@@ -156,7 +158,9 @@ class UpdateModal(ModalScreen[Optional[str]]):
                     f"Current Version:  [bold]v{escape(CLIENT_VERSION)}[/bold]\n"
                     f"Installed Ready:  [#4cc38a]v{escape(new_ver)}[/]\n"
                     f"Auto-Update:      {'[#4cc38a]ON[/]' if self._auto_update else '[dim]OFF[/dim]'}\n"
-                    f"Status:           [#4cc38a]Update finished! Click Restart CLI to apply v{escape(new_ver)}.[/]"
+                    f"Status:           [#4cc38a]Update finished! Click Restart CLI to apply v{escape(new_ver)}.[/]\n"
+                    f"Changelog:        [cyan]https://shitcode.in/changelog/[/cyan]\n"
+                    f"Issues / Fixes:   [dim]If you face any issues using this update, visit https://shitcode.in/issues[/dim]"
                 )
                 self._set_log("[#4cc38a]Update installed cleanly.[/]")
                 if self._on_update_installed:

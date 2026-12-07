@@ -93,10 +93,13 @@ class ShitCodeTUI(App[None]):
         default_timeout: int = 120,
         tool_permissions: Optional[Dict[str, str]] = None,
         connect_tunnel: bool = True,
+        just_updated_version: Optional[str] = None,
     ) -> None:
         super().__init__()
         self._token = (token or "").strip()
         self._connect_tunnel = connect_tunnel
+        self._just_updated_version = just_updated_version
+        self._active_notice: Optional[Dict[str, Any]] = None
         self._ui_bus = UIEventBus()
         self._unsub_bus = None
         self._tunnel_task: Optional[asyncio.Task] = None
@@ -128,6 +131,7 @@ class ShitCodeTUI(App[None]):
             yield Button(Text("Policy: Auto"), id="btn-hdr-policy", classes="hdr-btn")
 
         yield Button(Text(""), id="update-banner")
+        yield Button(Text(""), id="notice-banner")
 
         with Horizontal(id="body-split"):
             with Vertical(id="main-pane"):
@@ -157,6 +161,16 @@ class ShitCodeTUI(App[None]):
         self._refresh_header()
         pending = self.query_one(DiffPanel).refresh_changes()
         self.query_one(SessionSidebar).refresh_summary(self.state, pending)
+
+        if self._just_updated_version:
+            feed = self.query_one(ActivityFeed)
+            feed.add_log(
+                f"Update finished! Now running ShitCode CLI v{self._just_updated_version}. "
+                "Changelog: https://shitcode.in/changelog/ — If you face any issues using this update, please visit https://shitcode.in/issues",
+                level="info",
+            )
+
+        self.run_worker(self._load_remote_notice(), exclusive=False)
 
         if not self._token:
             self.state.ws_status = "auth_error"
@@ -720,8 +734,34 @@ class ShitCodeTUI(App[None]):
         banner.label = Text(f"Update v{new_version} installed — Click here to Restart CLI")
         banner.add_class("visible")
         self.query_one(ActivityFeed).add_log(
-            f"Update v{new_version} installed cleanly! Click the top banner or open /update to Restart CLI.",
+            f"Update v{new_version} installed cleanly! Click the top banner or open /update to Restart CLI. "
+            "Changelog: https://shitcode.in/changelog/ | Issues & fixes: https://shitcode.in/issues",
             level="info",
+        )
+
+    async def _load_remote_notice(self) -> None:
+        try:
+            from core.notices import fetch_active_notice
+            notice = await asyncio.to_thread(fetch_active_notice, "cli", 3.0)
+        except Exception:
+            notice = None
+        if not notice or not self.is_mounted:
+            return
+        self._active_notice = notice
+        title = notice.get("title") or ""
+        msg = notice.get("message") or ""
+        url = notice.get("url") or ""
+        level = notice.get("level") or "info"
+        summary = f"{title}: {msg}" if (title and msg) else (title or msg)
+        suffix = f" ({url} — click to open/dismiss)" if url else " (click to dismiss)"
+        banner = self.query_one("#notice-banner", Button)
+        banner.remove_class("level-info", "level-warning", "level-error")
+        banner.add_class(f"level-{level}", "visible")
+        banner.label = Text(f"Notice: {summary}{suffix}")
+        log_lvl = "error" if level == "error" else ("warn" if level == "warning" else "info")
+        self.query_one(ActivityFeed).add_log(
+            f"[Notice] {summary}" + (f" — {url}" if url else ""),
+            level=log_lvl,
         )
 
     def _restart_cli(self) -> None:
@@ -889,3 +929,21 @@ class ShitCodeTUI(App[None]):
                 self._restart_cli()
             else:
                 self._open_update_modal()
+        elif bid == "notice-banner":
+            notice = self._active_notice
+            if notice:
+                url = str(notice.get("url") or "").strip()
+                if url:
+                    try:
+                        import webbrowser
+                        webbrowser.open(url)
+                    except Exception:
+                        pass
+                try:
+                    from core.notices import dismiss_notice_id
+                    dismiss_notice_id(str(notice.get("id") or ""))
+                except Exception:
+                    pass
+                self._active_notice = None
+            banner = self.query_one("#notice-banner", Button)
+            banner.remove_class("visible")

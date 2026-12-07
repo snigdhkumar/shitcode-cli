@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import mss
-from PIL import Image
+from core.app_control import format_smart_app_control_help, is_smart_app_control_error
 from tools.desktop.accessibility.session import ensure_desktop_session
 
 logger = logging.getLogger("shitcode.tools.desktop.vision.screen")
