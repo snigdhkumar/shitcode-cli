@@ -37,6 +37,8 @@ from ui.modals import (
     PermissionModal,
     PermissionsModal,
     ScreenshotsModal,
+    SessionsModal,
+    SettingsModal,
     SkillsModal,
     TokenModal,
     UpdateModal,
@@ -486,6 +488,8 @@ class ShitCodeTUI(App[None]):
             ("diff:accept_all", "Files: Accept All Pending Changes", "A"),
             ("diff:reject_all", "Files: Reject All Pending Changes", "R"),
             ("policy:cycle", "Security: Switch Tool Policy", "Tab"),
+            ("modal:sessions", "Session: Manage, Switch & Delete Sessions", "/sessions"),
+            ("modal:settings", "Settings: Context Method, Timeout & Safety", "/settings"),
             ("modal:permissions", "Security: Change Tool Permissions", "/permissions"),
             ("modal:skills", "Skills: Manage Custom Skills", "Ctrl+K"),
             ("modal:screenshots", "Media: Session Screenshots", "/screenshots"),
@@ -517,6 +521,10 @@ class ShitCodeTUI(App[None]):
                 self.query_one(DiffPanel).reject_all_files()
             elif act == "policy:cycle":
                 self._cycle_policy_now()
+            elif act == "modal:sessions":
+                self._open_sessions_modal()
+            elif act == "modal:settings":
+                self._open_settings_modal()
             elif act == "modal:permissions":
                 self._open_permissions_modal()
             elif act == "modal:skills":
@@ -774,6 +782,47 @@ class ShitCodeTUI(App[None]):
                 pass
         self.exit()
 
+    def _open_sessions_modal(self) -> None:
+        def _on_changed(sess: Dict[str, Any]) -> None:
+            ws = str(sess.get("workspace_dir") or self.state.workspace_dir)
+            if ws and Path(ws).is_dir():
+                apply_workspace(ws)
+                self.state.workspace_dir = ws
+            self._refresh_header()
+            self.query_one(ContextPanel).refresh_context()
+            pending = self.query_one(DiffPanel).refresh_changes()
+            self.query_one(SessionSidebar).refresh_summary(self.state, pending)
+            self.query_one(ActivityFeed).add_log(
+                f"Active session: {sess.get('title') or sess.get('id')} ({ws})",
+                level="info",
+            )
+
+        self.push_screen(
+            SessionsModal(
+                current_workspace=self.state.workspace_dir,
+                on_session_changed=_on_changed,
+            )
+        )
+
+    def _open_settings_modal(self) -> None:
+        def _on_changed(snap: Dict[str, Any]) -> None:
+            self.state.tool_policy = str(snap.get("tool_policy") or self.state.tool_policy)
+            self.state.ask_permission = self.state.tool_policy == "ask_everytime"
+            self.state.ask_on_readonly = bool(snap.get("ask_on_readonly", self.state.ask_on_readonly))
+            self.state.default_timeout = int(snap.get("default_timeout", self.state.default_timeout) or 120)
+            self._refresh_header()
+            self.query_one(ContextPanel).refresh_context()
+            pending = self.query_one(DiffPanel).refresh_changes()
+            self.query_one(SessionSidebar).refresh_summary(self.state, pending)
+
+        self.push_screen(
+            SettingsModal(
+                on_settings_changed=_on_changed,
+                on_open_permissions=self._open_permissions_modal,
+                on_open_sessions=self._open_sessions_modal,
+            )
+        )
+
     def _open_update_modal(self) -> None:
         self.push_screen(
             UpdateModal(
@@ -792,6 +841,10 @@ class ShitCodeTUI(App[None]):
             self.query_one(DiffPanel).select_file(str(payload))
         elif action == "open_files_tab":
             self._switch_tab("files")
+        elif action == "open_sessions":
+            self._open_sessions_modal()
+        elif action == "open_settings":
+            self._open_settings_modal()
         elif action == "open_permissions":
             self._open_permissions_modal()
         elif action == "open_skills":
@@ -817,7 +870,11 @@ class ShitCodeTUI(App[None]):
         arg = parts[1].strip() if len(parts) > 1 else ""
         feed = self.query_one(ActivityFeed)
 
-        if cmd in ("diff", "files"):
+        if cmd in ("sessions", "session"):
+            self._open_sessions_modal()
+        elif cmd in ("settings", "setting", "config"):
+            self._open_settings_modal()
+        elif cmd in ("diff", "files"):
             self._switch_tab("files")
             if arg.lower() == "accept all":
                 self.query_one(DiffPanel).accept_all_files()
@@ -851,7 +908,13 @@ class ShitCodeTUI(App[None]):
                     apply_workspace(str(target))
                     self.state.workspace_dir = str(target)
                     set_workspace_dir(str(target))
+                    try:
+                        from core.cli_sessions import update_active_session_workspace
+                        update_active_session_workspace(str(target))
+                    except Exception:
+                        pass
                     self._refresh_header()
+                    self.query_one(ContextPanel).refresh_context()
                     pending = self.query_one(DiffPanel).refresh_changes()
                     self.query_one(SessionSidebar).refresh_summary(self.state, pending)
                     feed.add_log(f"Workspace switched to: {target}", level="info")

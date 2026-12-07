@@ -305,10 +305,9 @@ def main():
                 print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}\n", flush=True)
 
     if use_tui:
-        raw_workspace = args.workspace or cfg.get("workspace_dir") or ""
-        if not raw_workspace or is_internal_client_path(raw_workspace):
-            raw_workspace = get_fallback_workspace()
-        workspace_path = str(Path(raw_workspace).resolve())
+        from core.cli_sessions import ensure_active_session
+        active_sess = ensure_active_session(explicit_workspace=args.workspace)
+        workspace_path = str(Path(active_sess["workspace_dir"]).resolve())
         set_workspace_dir(workspace_path)
         apply_workspace(workspace_path)
 
@@ -376,18 +375,9 @@ def main():
     if args.reset_token:
         print(f"\n{GREEN}[+] Stored client token cleared from config.json.{RESET}")
 
-    raw_workspace = args.workspace or cfg.get("workspace_dir") or ""
-    if not raw_workspace or is_internal_client_path(raw_workspace):
-        print(f"\n{AMBER}╭─ Project Workspace Configuration ──────────────────────────────────────╮{RESET}")
-        print(f"{AMBER}│{RESET} Please select the project directory where you want the AI to work.     {AMBER}│{RESET}")
-        print(f"{AMBER}│{RESET} {DIM}(To keep internal client files safe, do not select ShitCode/client){RESET}     {AMBER}│{RESET}")
-        print(f"{AMBER}╰────────────────────────────────────────────────────────────────────────╯{RESET}")
-        chosen_workspace = prompt_for_workspace(raw_workspace)
-        set_workspace_dir(chosen_workspace)
-        workspace_path = chosen_workspace
-    else:
-        workspace_path = raw_workspace
-
+    from core.cli_sessions import ensure_active_session
+    active_sess = ensure_active_session(explicit_workspace=args.workspace)
+    workspace_path = str(Path(active_sess["workspace_dir"]).resolve())
     apply_workspace(workspace_path)
 
     if args.token:

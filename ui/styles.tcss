@@ -138,6 +138,13 @@ Screen {
     display: block;
 }
 
+#sessions-list-scroll,
+#settings-scroll {
+    max-height: 14;
+    height: auto;
+    margin: 0 0 1 0;
+}
+
 /* Main Body Split */
 #body-split {
     height: 1fr;

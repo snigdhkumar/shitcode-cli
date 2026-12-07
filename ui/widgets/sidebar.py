@@ -29,6 +29,11 @@ class SessionSidebar(VerticalScroll):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="sb-section"):
+            yield Static("SESSION", classes="sb-title")
+            yield Button(Text("Sessions…"), id="sb-btn-sessions", classes="sb-link-btn")
+            yield Button(Text("Settings…"), id="sb-btn-settings", classes="sb-link-btn")
+
+        with Vertical(classes="sb-section"):
             yield Static("MODIFIED FILES", classes="sb-title")
             yield Vertical(id="sb-files-container")
 
@@ -55,6 +60,17 @@ class SessionSidebar(VerticalScroll):
     ) -> None:
         if not self.is_mounted:
             return
+
+        # 0. Active local session title
+        try:
+            from core.cli_sessions import get_active_session, list_sessions
+            active_s = get_active_session()
+            _, all_s = list_sessions()
+            if active_s:
+                s_title = truncate_name(str(active_s.get("title") or "Session"), 16)
+                self.query_one("#sb-btn-sessions", Button).label = Text(f"Session: {s_title} ({len(all_s)})")
+        except Exception:
+            pass
 
         # 1. Modified files (cap to 4 inline)
         ws = getattr(state, "workspace_dir", "") or ""
@@ -140,6 +156,10 @@ class SessionSidebar(VerticalScroll):
                 self._on_action("open_file", fp)
         elif event.button.has_class("sb-all-files-btn"):
             self._on_action("open_files_tab", None)
+        elif bid == "sb-btn-sessions":
+            self._on_action("open_sessions", None)
+        elif bid == "sb-btn-settings":
+            self._on_action("open_settings", None)
         elif bid == "sb-btn-perms":
             self._on_action("open_permissions", None)
         elif bid == "sb-btn-skills":

@@ -7,6 +7,8 @@ from ui.modals.confirm_modal import ConfirmModal
 from ui.modals.permission_modal import PermissionModal
 from ui.modals.permissions_modal import PermissionsModal
 from ui.modals.screenshots_modal import ScreenshotsModal
+from ui.modals.sessions_modal import SessionsModal
+from ui.modals.settings_modal import SettingsModal
 from ui.modals.skills_modal import SkillsModal
 from ui.modals.token_modal import TokenModal
 from ui.modals.update_modal import UpdateModal
@@ -20,6 +22,8 @@ __all__ = [
     "PermissionModal",
     "PermissionsModal",
     "ScreenshotsModal",
+    "SessionsModal",
+    "SettingsModal",
     "SkillsModal",
     "TokenModal",
     "UpdateModal",

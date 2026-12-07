@@ -11,6 +11,8 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Input, Static
 
 TUI_SLASH_COMMANDS: List[Tuple[str, str]] = [
+    ("/sessions", "Manage, switch, create, rename & delete sessions"),
+    ("/settings", "Context method, execution timeout, shell & safety settings"),
     ("/diff", "Review pending file changes"),
     ("/files", "Open Files & Diffs panel"),
     ("/activity", "Switch to live Activity feed"),
