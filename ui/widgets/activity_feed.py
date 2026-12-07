@@ -167,10 +167,27 @@ class ActivityFeed(Vertical):
 
     def set_expanded(self, expanded: bool) -> None:
         self._expanded = bool(expanded)
-        if self.is_mounted:
+        if not self.is_mounted:
+            return
+        try:
             btn = self.query_one("#btn-act-expand", Button)
             btn.label = Text("Compact [^O]" if self._expanded else "Expand [^O]")
-            self._rebuild_all()
+        except Exception:
+            pass
+        # Update existing mounted tool cards in-place to avoid sync remove_children/mount DOM races
+        for item in self._items:
+            if item.get("kind") != "tool":
+                continue
+            cid = str(item.get("call_id") or "")
+            ref = self._card_refs.get(cid)
+            if not ref:
+                continue
+            try:
+                body_txt = self._format_tool_body(item)
+                ref["body"].update(body_txt)
+                ref["body"].display = bool(body_txt)
+            except Exception:
+                pass
 
     def toggle_expanded(self) -> bool:
         self.set_expanded(not self._expanded)

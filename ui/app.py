@@ -553,9 +553,13 @@ class ShitCodeTUI(App[None]):
         self.push_screen(CommandPaletteModal(commands), _on_pick)
 
     def action_show_files(self) -> None:
+        if isinstance(self.screen, ModalScreen):
+            return
         self._switch_tab("files")
 
     def action_open_skills(self) -> None:
+        if isinstance(self.screen, ModalScreen):
+            return
         def _after(_ok: bool) -> None:
             pending = self.query_one(DiffPanel).refresh_changes()
             self.query_one(SessionSidebar).refresh_summary(self.state, pending)
@@ -563,14 +567,24 @@ class ShitCodeTUI(App[None]):
         self.push_screen(SkillsModal(), _after)
 
     def action_toggle_sidebar(self) -> None:
-        self._sidebar_visible = not self._sidebar_visible
-        self._sidebar_user_override = self._sidebar_visible
-        sb = self.query_one(SessionSidebar)
-        sb.set_class(not self._sidebar_visible, "hidden")
+        if isinstance(self.screen, ModalScreen) or not self.is_mounted:
+            return
+        try:
+            self._sidebar_visible = not self._sidebar_visible
+            self._sidebar_user_override = self._sidebar_visible
+            sb = self.query_one(SessionSidebar)
+            sb.set_class(not self._sidebar_visible, "hidden")
+        except Exception:
+            pass
 
     def action_toggle_expand(self) -> None:
-        expanded = self.query_one(ActivityFeed).toggle_expanded()
-        self.state.expanded_request_view = expanded
+        if isinstance(self.screen, ModalScreen) or not self.is_mounted:
+            return
+        try:
+            expanded = self.query_one(ActivityFeed).toggle_expanded()
+            self.state.expanded_request_view = expanded
+        except Exception:
+            pass
 
     def action_stop_latest_tool(self) -> None:
         if not self.state.active_tool_tasks:
@@ -591,74 +605,86 @@ class ShitCodeTUI(App[None]):
         self.query_one(SessionSidebar).refresh_summary(self.state, pending)
 
     def action_cycle_policy(self) -> None:
-        cbar = self.query_one(CommandBar)
-        if not isinstance(self.screen, ModalScreen) and cbar.has_active_suggestions():
-            cbar.complete_selected_suggestion()
+        if isinstance(self.screen, ModalScreen):
+            self.screen.focus_next()
             return
-        if isinstance(self.screen, ModalScreen) or self._is_typing_in_input():
+        try:
+            cbar = self.query_one(CommandBar)
+            if cbar.has_active_suggestions():
+                cbar.complete_selected_suggestion()
+                return
+        except Exception:
+            pass
+        if self._is_typing_in_input():
             self.screen.focus_next()
             return
         self._cycle_policy_now()
 
+    def _can_diff_shortcut(self) -> bool:
+        return (not isinstance(self.screen, ModalScreen)) and (not self._is_typing_in_input()) and self._active_tab == "files"
+
     def action_diff_accept_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).accept_active_file()
 
     def action_diff_reject_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).reject_active_file()
 
     def action_diff_accept_all(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).accept_all_files()
 
     def action_diff_reject_all(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).reject_all_files()
 
     def action_diff_accept_hunk(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).accept_hunk()
 
     def action_diff_reject_hunk(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).reject_hunk()
 
     def action_diff_next_hunk(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).move_hunk(1)
 
     def action_diff_prev_hunk(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).move_hunk(-1)
 
     def action_diff_next_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).move_file(1)
 
     def action_diff_prev_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).move_file(-1)
 
     def action_diff_reveal_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).reveal_active_file()
 
     def action_quit_app(self) -> None:
         self.state.is_running = False
         if self.state.ws:
-            asyncio.create_task(self.state.ws.close())
+            try:
+                asyncio.create_task(self.state.ws.close())
+            except Exception:
+                pass
         self.exit()
 
     # ---------------- Modal & Action Helpers ----------------

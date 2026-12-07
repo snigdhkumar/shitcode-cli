@@ -15,12 +15,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import mss
+from PIL import Image
 from core.app_control import format_smart_app_control_help, is_smart_app_control_error
 from tools.desktop.accessibility.session import ensure_desktop_session
 
 logger = logging.getLogger("shitcode.tools.desktop.vision.screen")
 
-SCREENSHOTS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "screenshots"
+_ROOT_DIR = Path(__file__).resolve().parent.parent.parent.parent
+_DATA_DIR_ENV = os.environ.get("SHITCODE_DATA_DIR", "").strip()
+_DATA_ROOT = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else _ROOT_DIR
+SCREENSHOTS_DIR = Path(os.environ.get("SHITCODE_SCREENSHOTS_DIR", "").strip() or (_DATA_ROOT / "screenshots"))
 SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from typing import Any, Callable, Dict, Optional
 
+from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -168,7 +169,7 @@ class SettingsModal(ModalScreen[Optional[Dict[str, Any]]]):
         if self._on_settings_changed:
             self._on_settings_changed(snapshot)
         self._refresh_labels()
-        self.query_one("#settings-status-line", Static).update(f"[#4cc38a]{status_msg}[/]")
+        self.query_one("#settings-status-line", Static).update(f"[#4cc38a]{escape(str(status_msg))}[/]")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""

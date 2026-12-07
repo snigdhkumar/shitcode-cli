@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -100,7 +101,7 @@ class PermissionsModal(ModalScreen[bool]):
             self._state.tool_policy = clean
             self._state.ask_permission = (clean == "ask_everytime")
             lbl = dict(POLICIES).get(clean, clean)
-            self.query_one("#perm-matrix-status", Static).update(f"[#4cc38a]Policy changed to {lbl}.[/]")
+            self.query_one("#perm-matrix-status", Static).update(f"[#4cc38a]Policy changed to {escape(str(lbl))}.[/]")
             self._refresh_ui()
             return
 
@@ -141,7 +142,7 @@ class PermissionsModal(ModalScreen[bool]):
             save_config(cfg)
             self._state.tool_permissions = perms
             self.query_one("#perm-matrix-status", Static).update(
-                f"[#4cc38a]'{tname}' changed to {RULE_LABELS.get(nxt, nxt)}.[/]"
+                f"[#4cc38a]'{escape(str(tname))}' changed to {escape(str(RULE_LABELS.get(nxt, nxt)))}.[/]"
             )
             self._refresh_ui()
 

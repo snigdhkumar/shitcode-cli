@@ -69,11 +69,25 @@ def _execute_sync_action(act: str, coord: Any, txt: str, kwargs: Dict[str, Any])
         ctrl.hotkey("ctrl", "v")
         return {"success": True, "ok": True, "pasted": txt}
     if act == "window_focus":
-        res = focus_desktop_window(title=txt)
-        return {"success": res.get("ok", True), "ok": res.get("ok", True), "focused": txt}
+        wid = kwargs.get("window_id")
+        title_arg = kwargs.get("title") or (None if wid is not None else txt)
+        res = focus_desktop_window(title=title_arg, window_id=wid)
+        return {
+            "success": res.get("ok", False),
+            "ok": res.get("ok", False),
+            "focused": res.get("title") or title_arg or str(wid or ""),
+            **({"window_id": res["window_id"]} if "window_id" in res else {}),
+            **({"error": res["error"]} if "error" in res else {}),
+        }
     if act == "window_state":
-        res = set_desktop_window_state(action=txt or "restore", title=kwargs.get("title") or "")
-        return {"success": res.get("ok", False), "ok": res.get("ok", False), "window_state": txt, **({"error": res["error"]} if "error" in res else {})}
+        wid = kwargs.get("window_id")
+        res = set_desktop_window_state(action=txt or "restore", title=kwargs.get("title") or None, window_id=wid)
+        return {
+            "success": res.get("ok", False),
+            "ok": res.get("ok", False),
+            "window_state": txt,
+            **({"error": res["error"]} if "error" in res else {}),
+        }
     return {"success": False, "ok": False, "error": f"Unhandled action '{act}'."}
 
 

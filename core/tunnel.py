@@ -309,18 +309,23 @@ def _is_path_inside_workspace(raw_path: str, workspace_dir: str) -> bool:
 
 
 def _requires_approval(tool_name: str, arguments: Dict[str, Any], state: ClientState) -> bool:
-    """Evaluate 4-tier tool_policy ('auto' | 'workspace_only' | 'ask_everytime' | 'custom')."""
+    """Evaluate 4-tier tool_policy ('auto' | 'workspace_only' | 'ask_everytime' | 'custom')
+    and enforce state.ask_on_readonly for read-only tools.
+    """
     policy = (getattr(state, "tool_policy", "") or ("ask_everytime" if state.ask_permission else "auto")).lower()
+    ask_readonly = bool(getattr(state, "ask_on_readonly", False))
     if policy == "auto":
         return False
     if policy == "ask_everytime":
+        if tool_name not in MODIFYING_TOOLS:
+            return ask_readonly
         return True
     if policy == "custom":
         # Unset tools in custom mode default to allow so ONLY user-selected 'ask' tools prompt
         return False
     if policy == "workspace_only":
         if tool_name not in MODIFYING_TOOLS:
-            return False
+            return ask_readonly
         if tool_name in _WORKSPACE_EDIT_TOOLS:
             target = str(arguments.get("path") or "").strip()
             if target and _is_path_inside_workspace(target, state.workspace_dir):

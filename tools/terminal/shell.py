@@ -41,10 +41,22 @@ def get_workdir() -> str:
         return _CURRENT_WORKDIR
 
 
+def _get_default_shell_pref() -> str:
+    try:
+        from core.config import load_config
+        term_cfg = load_config().get("terminal")
+        if isinstance(term_cfg, dict):
+            val = str(term_cfg.get("default_shell") or "auto").strip().lower()
+            if val in ("auto", "powershell", "cmd", "bash", "sh"):
+                return val
+    except Exception:
+        pass
+    return "auto"
+
+
 def _get_shell_cmd(command: str) -> list[str]:
-    """Return appropriate shell command list based on the operating system.
-    On Windows: defaults to native PowerShell, or cmd.exe if explicitly requested.
-    """
+    """Return appropriate shell command list based on the operating system and config default_shell."""
+    pref = _get_default_shell_pref()
     if _IS_WINDOWS:
         cmd_lower = command.strip().lower()
 
@@ -62,6 +74,10 @@ def _get_shell_cmd(command: str) -> list[str]:
                 return [str(git_bash), "-c", command]
             return ["bash", "-c", command]
 
+        # Honor configured default_shell == 'cmd'
+        if pref == "cmd":
+            return ["cmd.exe", "/c", command]
+
         # Default shell on Windows is native PowerShell with ExecutionPolicy Bypass
         return [
             "powershell.exe",
@@ -73,6 +89,8 @@ def _get_shell_cmd(command: str) -> list[str]:
             command,
         ]
     else:
+        if pref == "sh":
+            return ["/bin/sh", "-c", command]
         shell = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
         return [shell, "-c", command]
 
