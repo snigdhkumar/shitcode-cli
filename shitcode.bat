@@ -231,6 +231,6 @@ exit /b 0
 "!PY_EXE!" -c "import os, sys; sys.path.insert(0, os.environ['CLI_DIR']); from core.browser_installer import is_browser_ready; sys.exit(0 if is_browser_ready() else 1)" >nul 2>&1
 if !ERRORLEVEL! NEQ 0 (
     echo   [browser] Installing Chromium browser engine...
-    "!PY_EXE!" -c "import os, sys; sys.path.insert(0, os.environ['CLI_DIR']); from core.browser_installer import ensure_browser_installed; ok, msg, _ = ensure_browser_installed(); print('  [browser]', msg if ok else 'Notice: ' + msg)"
+    "!PY_EXE!" -c "import os, sys; sys.path.insert(0, os.environ['CLI_DIR']); from core.browser_installer import ensure_browser_installed; ok, msg = ensure_browser_installed(interactive=False); print('  [browser]', msg if ok else 'Notice: ' + msg)"
 )
 exit /b 0

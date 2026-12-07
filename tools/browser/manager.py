@@ -287,9 +287,11 @@ class BrowserManager:
             logger.debug(f"Route interception attach notice: {e}")
 
     async def _launch_browser(self, headless_preference: Optional[bool] = None) -> Tuple[Any, bool]:
-        """Launch Chromium browser context using 3-tier resilient fallback."""
+        """Launch Chromium browser context: always try headed first (bundled Chromium -> system Chrome/Edge),
+        and automatically fall back to headless only if headed fails or no display is available.
+        """
         gui_available = has_gui_display()
-        try_headed_first = gui_available and (headless_preference is not True)
+        prefer_headed = gui_available and (headless_preference is not True)
         last_error: Optional[Exception] = None
 
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -319,6 +321,7 @@ class BrowserManager:
                     "viewport": None,
                     "ignore_default_args": ["--enable-automation"],
                     "args": common_args,
+                    "timeout": 15000,
                 }
             else:
                 kwargs: Dict[str, Any] = {
@@ -326,6 +329,7 @@ class BrowserManager:
                     "headless": True,
                     "viewport": {"width": 1280, "height": 800},
                     "args": common_args,
+                    "timeout": 15000,
                 }
 
             if channel:
@@ -356,22 +360,34 @@ class BrowserManager:
             msg = str(err).lower()
             return "executable doesn't exist" in msg or "playwright install" in msg or "run 'playwright" in msg
 
-        # Attempt A: Standard Playwright Chromium in .browsers with auto-healing
-        for attempt in range(2):
-            if try_headed_first:
+        # Tier 1: Headed launch (Bundled Chromium first, then System Chrome / Edge)
+        if prefer_headed:
+            for attempt in range(2):
                 try:
                     ctx = await _try_launch_driver(headless=False)
                     return ctx, False
                 except Exception as e:
                     last_error = e
+                    logger.warning(f"Headed bundled Chromium launch failed (attempt {attempt + 1}): {e}")
                     if is_missing_binary_err(e) and attempt == 0:
                         logger.warning("Chromium executable missing. Auto-installing into .browsers/...")
-                        ok, msg = await asyncio.to_thread(ensure_browser_installed)
+                        ok, _msg = await asyncio.to_thread(ensure_browser_installed)
                         if ok:
                             continue
-                    try_headed_first = False
+                    break
 
-            # Headless fallback
+            for channel in ("chrome", "msedge"):
+                try:
+                    ctx = await _try_launch_driver(headless=False, channel=channel)
+                    return ctx, False
+                except Exception as ch_err:
+                    last_error = ch_err
+                    logger.warning(f"Headed system '{channel}' fallback failed: {ch_err}")
+
+            logger.warning("All headed browser attempts failed; falling back to headless mode.")
+
+        # Tier 2: Headless fallback (Bundled Chromium first, then System Chrome / Edge)
+        for attempt in range(2):
             try:
                 ctx = await _try_launch_driver(headless=True)
                 return ctx, True
@@ -379,18 +395,18 @@ class BrowserManager:
                 last_error = e
                 if is_missing_binary_err(e) and attempt == 0:
                     logger.warning("Chromium executable missing in headless attempt. Auto-installing...")
-                    ok, msg = await asyncio.to_thread(ensure_browser_installed)
+                    ok, _msg = await asyncio.to_thread(ensure_browser_installed)
                     if ok:
                         continue
                 break
 
-        # Attempt B: Fallback to System Chrome
         for channel in ("chrome", "msedge"):
             try:
-                ctx = await _try_launch_driver(headless=not gui_available, channel=channel)
-                return ctx, not gui_available
+                ctx = await _try_launch_driver(headless=True, channel=channel)
+                return ctx, True
             except Exception as ch_err:
-                logger.debug(f"Channel {channel} launch fallback notice: {ch_err}")
+                last_error = ch_err
+                logger.debug(f"Headless channel {channel} launch fallback notice: {ch_err}")
 
         raise RuntimeError(f"Could not launch browser: {last_error}")
 
