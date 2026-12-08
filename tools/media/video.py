@@ -10,6 +10,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -21,7 +23,10 @@ from tools.media.image import resolve_media_path
 from tools.media.optimizer import optimize_image_for_vision
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-TEMP_DIR = ROOT_DIR / ".temp"
+_DATA_DIR_ENV = os.environ.get("SHITCODE_DATA_DIR", "").strip()
+DATA_DIR = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else ROOT_DIR
+TEMP_DIR = DATA_DIR / ".temp"
+_NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 
 def parse_timestamp(val: Any) -> float:
@@ -89,11 +94,14 @@ async def video_inspect(
             [ffmpeg_exe, "-i", str(target)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_NO_WIN,
             timeout=10,
         )
         output_txt = probe.stderr or probe.stdout or ""
         dur_match = re.search(r"Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)", output_txt)
-        res_match = re.search(r"Video:.*,\s*(\d{3,5}x\d{3,5})", output_txt)
+        res_match = re.search(r"Video:[^\r\n]*?\b(\d{2,5}x\d{2,5})\b", output_txt)
         if dur_match:
             h, m, s = float(dur_match.group(1)), float(dur_match.group(2)), float(dur_match.group(3))
             total_sec = h * 3600 + m * 60 + s
@@ -109,8 +117,12 @@ async def video_inspect(
     start_sec = parse_timestamp(start_time)
 
     session_id = f"video_{int(time.time())}_{uuid.uuid4().hex[:8]}"
-    out_dir = TEMP_DIR / session_id
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir = TEMP_DIR / session_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        out_dir = Path(tempfile.gettempdir()) / "shitcode_video" / session_id
+        out_dir.mkdir(parents=True, exist_ok=True)
 
     # Fast seeking: place -ss before -i for instantaneous keyframe seeking
     cmd = [ffmpeg_exe, "-y"]
@@ -133,6 +145,9 @@ async def video_inspect(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_NO_WIN,
             timeout=30,
         )
         if proc.returncode != 0 and not list(out_dir.glob("frame_*.jpg")):

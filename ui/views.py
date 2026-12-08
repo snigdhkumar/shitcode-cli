@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import platform
-from typing import Any, Dict
+import sys
+from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 from ui.theme import AMBER, BOLD, CYAN, DIM, GREEN, ORANGE, RED, RESET, YELLOW

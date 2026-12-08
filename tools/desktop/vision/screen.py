@@ -14,14 +14,15 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import mss
-from PIL import Image
+from core.app_control import format_smart_app_control_help, is_smart_app_control_error
 from tools.desktop.accessibility.session import ensure_desktop_session
 
 logger = logging.getLogger("shitcode.tools.desktop.vision.screen")
 
-SCREENSHOTS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "screenshots"
-SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+_ROOT_DIR = Path(__file__).resolve().parent.parent.parent.parent
+_DATA_DIR_ENV = os.environ.get("SHITCODE_DATA_DIR", "").strip()
+_DATA_ROOT = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else _ROOT_DIR
+SCREENSHOTS_DIR = Path(os.environ.get("SHITCODE_SCREENSHOTS_DIR", "").strip() or (_DATA_ROOT / "screenshots"))
 
 
 class ScreenManager:
@@ -81,16 +82,23 @@ class ScreenManager:
         pil_img = None
         try:
             self._check_display()
+            import mss
+            from PIL import Image
             with mss.mss() as sct:
                 sct_img = sct.grab(target_mon)
                 pil_img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
         except Exception as e:
+            if is_smart_app_control_error(e):
+                return {"success": False, "ok": False, "error": format_smart_app_control_help("mss / Pillow")}
             logger.debug(f"mss grab fallback: {e}")
             try:
                 from PIL import ImageGrab
                 bbox = (target_mon["left"], target_mon["top"], target_mon["left"] + target_mon["width"], target_mon["top"] + target_mon["height"])
-                pil_img = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
+                with ImageGrab.grab(bbox=bbox, all_screens=True) as raw_grab:
+                    pil_img = raw_grab.convert("RGB")
             except Exception as grab_err:
+                if is_smart_app_control_error(grab_err):
+                    return {"success": False, "ok": False, "error": format_smart_app_control_help("Pillow")}
                 logger.debug(f"PIL ImageGrab error: {grab_err}")
                 return {"success": False, "ok": False, "error": f"Screen grab failed: {e}; fallback: {grab_err}"}
 
@@ -98,10 +106,13 @@ class ScreenManager:
             return {"success": False, "ok": False, "error": "Screen grab produced no image."}
 
         try:
+            from PIL import Image
             orig_w, orig_h = pil_img.size
             scale = min(1.0, max_dimension / max(orig_w, orig_h))
             if scale < 1.0:
-                pil_img = pil_img.resize((int(orig_w * scale), int(orig_h * scale)), Image.Resampling.LANCZOS)
+                resized = pil_img.resize((int(orig_w * scale), int(orig_h * scale)), Image.Resampling.LANCZOS)
+                pil_img.close()
+                pil_img = resized
 
             out_buf = io.BytesIO()
             pil_img.save(out_buf, format="JPEG", quality=quality, optimize=True)

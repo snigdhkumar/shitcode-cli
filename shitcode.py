@@ -208,47 +208,50 @@ def main():
     parser.add_argument("--dangerously-skip-permissions", action="store_true", help="Alias for --policy auto (auto-approve all tool calls without prompting)")
     parser.add_argument("--reset-token", action="store_true", help="Clear saved client token from config.json and prompt for a new one")
     parser.add_argument("--no-auto-update", action="store_true", help="Skip automatic GitHub update check on startup")
-    parser.add_argument("--no-tui", action="store_true", help="Run in classic line-based terminal mode instead of full-screen TUI")
     parser.add_argument("--ipc-stdio", action="store_true", help="Run in structured NDJSON stdio IPC mode for the ShitCode Desktop App")
 
     args = parser.parse_args()
 
     if args.ipc_stdio:
         ipc_bridge.enable_ipc_mode()
-        cfg = load_config()
-        raw_workspace = args.workspace or cfg.get("workspace_dir") or get_fallback_workspace()
-        if is_internal_client_path(raw_workspace):
-            raw_workspace = get_fallback_workspace()
-        workspace_path = str(Path(raw_workspace).resolve())
-        set_workspace_dir(workspace_path)
-        apply_workspace(workspace_path)
-
-        token = (
-            args.token
-            or cfg.get("client_token")
-            or cfg.get("device_token")
-            or os.getenv("SHITCODE_CLIENT_TOKEN")
-            or os.getenv("SHITCODE_DEVICE_TOKEN")
-            or ""
-        ).strip()
-        if not token:
-            ipc_bridge.emit("status", state="auth_required", message="Client token is required.")
-            sys.exit(2)
-        if args.token:
-            set_device_token(token)
-
-        ask_permission = bool(args.ask_permission or cfg.get("ask_permission", False))
-        tool_policy = str(cfg.get("tool_policy") or ("ask_everytime" if ask_permission else "auto"))
-        if args.ask_permission:
-            tool_policy = "ask_everytime"
-        ask_on_readonly = bool(cfg.get("ask_on_readonly", False))
-        default_timeout = int(cfg.get("default_timeout", 120) or 120)
-        from core.session_state import configure_session_options
-        configure_session_options(
-            max_context_chars=cfg.get("max_context_chars", 0),
-            auto_bootstrap=cfg.get("auto_bootstrap", True),
-        )
         try:
+            cfg = load_config()
+            raw_workspace = args.workspace or cfg.get("workspace_dir") or get_fallback_workspace()
+            if is_internal_client_path(raw_workspace):
+                raw_workspace = get_fallback_workspace()
+            workspace_path = str(Path(raw_workspace).resolve())
+            set_workspace_dir(workspace_path)
+            apply_workspace(workspace_path)
+
+            token = (
+                args.token
+                or cfg.get("client_token")
+                or cfg.get("device_token")
+                or os.getenv("SHITCODE_CLIENT_TOKEN")
+                or os.getenv("SHITCODE_DEVICE_TOKEN")
+                or ""
+            ).strip()
+            if not token:
+                ipc_bridge.emit("status", state="auth_required", message="Client token is required.")
+                sys.exit(2)
+            if args.token:
+                set_device_token(token)
+
+            ask_permission = bool(args.ask_permission or cfg.get("ask_permission", False))
+            tool_policy = str(cfg.get("tool_policy") or ("ask_everytime" if ask_permission else "auto"))
+            if getattr(args, "dangerously_skip_permissions", False):
+                tool_policy = "auto"
+            elif getattr(args, "policy", None):
+                tool_policy = args.policy
+            elif args.ask_permission:
+                tool_policy = "ask_everytime"
+            ask_on_readonly = bool(cfg.get("ask_on_readonly", False))
+            default_timeout = int(cfg.get("default_timeout", 120) or 120)
+            from core.session_state import configure_session_options
+            configure_session_options(
+                max_context_chars=cfg.get("max_context_chars", 0),
+                auto_bootstrap=cfg.get("auto_bootstrap", True),
+            )
             asyncio.run(run_client_loop(
                 device_token=token,
                 workspace_dir=workspace_path,
@@ -260,9 +263,28 @@ def main():
             ))
         except KeyboardInterrupt:
             pass
+        except Exception as ipc_exc:
+            from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+            if is_smart_app_control_error(ipc_exc):
+                try:
+                    from core.telemetry import emit_lifecycle_telemetry
+                    emit_lifecycle_telemetry("smart_app_control", error_code="4551")
+                except Exception:
+                    pass
+                ipc_bridge.emit("status", state="smart_app_control", message=format_smart_app_control_help())
+                sys.exit(3)
+            raise
         return
 
-    consume_post_update_notice()
+    # Full-screen Textual TUI mode (only interactive CLI mode)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            f"{RED}[!] ShitCode CLI runs in full-screen TUI mode and requires an interactive terminal (TTY).{RESET}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    just_updated_ver = consume_post_update_notice(silent=True)
 
     cfg = load_config()
 
@@ -285,121 +307,73 @@ def main():
         auto_bootstrap=cfg.get("auto_bootstrap", True),
     )
 
-    # Launch OpenCode-style full-screen Textual TUI by default on interactive TTYs
-    use_tui = (not args.no_tui) and sys.stdin.isatty() and sys.stdout.isatty()
-    if use_tui:
+    try:
+        from ui.app import ShitCodeTUI
+    except Exception as tui_import_exc:
+        from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+        if is_smart_app_control_error(tui_import_exc):
+            print(f"\n{YELLOW}{format_smart_app_control_help()}{RESET}\n", flush=True)
+            sys.exit(3)
+        print(f"\n{RED}[!] Failed to initialize ShitCode TUI: {tui_import_exc}{RESET}\n", file=sys.stderr, flush=True)
+        sys.exit(1)
+
+    if os.name != "nt" and not args.no_auto_update:
         try:
-            from ui.app import ShitCodeTUI
+            if auto_update_if_needed():
+                print(f"{DIM}Update applied. Restarting ShitCode CLI...{RESET}", flush=True)
+                os.execv(sys.executable, [sys.executable, str(ROOT_DIR / "shitcode.py"), *sys.argv[1:]])
         except Exception:
-            use_tui = False
-
-    if use_tui:
-        raw_workspace = args.workspace or cfg.get("workspace_dir") or ""
-        if not raw_workspace or is_internal_client_path(raw_workspace):
-            raw_workspace = get_fallback_workspace()
-        workspace_path = str(Path(raw_workspace).resolve())
-        set_workspace_dir(workspace_path)
-        apply_workspace(workspace_path)
-
-        token = (
-            args.token
-            or ("" if args.reset_token else (
-                cfg.get("client_token")
-                or cfg.get("device_token")
-                or os.getenv("SHITCODE_CLIENT_TOKEN")
-                or os.getenv("SHITCODE_DEVICE_TOKEN")
-                or ""
-            ))
-        ).strip()
-        if args.token:
-            set_device_token(token)
-
-        app = ShitCodeTUI(
-            token=token,
-            workspace_dir=workspace_path,
-            tool_policy=tool_policy,
-            ask_on_readonly=bool(cfg.get("ask_on_readonly", False)),
-            default_timeout=int(cfg.get("default_timeout", 120) or 120),
-            tool_permissions=cfg.get("tool_permissions") if isinstance(cfg.get("tool_permissions"), dict) else {},
-        )
-        try:
-            app.run()
-        except KeyboardInterrupt:
             pass
-        if getattr(app, "_restart_requested", False):
-            import subprocess
-            relaunch_cmd = [sys.executable, str(ROOT_DIR / "shitcode.py"), *sys.argv[1:]]
-            if os.name == "nt":
-                sys.exit(subprocess.call(relaunch_cmd))
-            else:
-                os.execv(sys.executable, relaunch_cmd)
-        return
 
-    if not args.no_auto_update:
-        if auto_update_if_needed():
-            try:
-                if sys.stdin.isatty():
-                    input(f"{DIM}Press Enter to close and restart ShitCode CLI...{RESET}")
-            except (KeyboardInterrupt, EOFError):
-                pass
-            sys.exit(0)
-
-    print_startup_intro()
-    if args.reset_token:
-        print(f"\n{GREEN}[+] Stored client token cleared from config.json.{RESET}")
-
-    raw_workspace = args.workspace or cfg.get("workspace_dir") or ""
-    if not raw_workspace or is_internal_client_path(raw_workspace):
-        print(f"\n{AMBER}╭─ Project Workspace Configuration ──────────────────────────────────────╮{RESET}")
-        print(f"{AMBER}│{RESET} Please select the project directory where you want the AI to work.     {AMBER}│{RESET}")
-        print(f"{AMBER}│{RESET} {DIM}(To keep internal client files safe, do not select ShitCode/client){RESET}     {AMBER}│{RESET}")
-        print(f"{AMBER}╰────────────────────────────────────────────────────────────────────────╯{RESET}")
-        chosen_workspace = prompt_for_workspace(raw_workspace)
-        set_workspace_dir(chosen_workspace)
-        workspace_path = chosen_workspace
-    else:
-        workspace_path = raw_workspace
-
+    from core.cli_sessions import ensure_active_session
+    active_sess = ensure_active_session(explicit_workspace=args.workspace)
+    workspace_path = str(Path(active_sess["workspace_dir"]).resolve())
+    set_workspace_dir(workspace_path)
     apply_workspace(workspace_path)
 
-    if args.token:
-        token = args.token
-    elif args.reset_token:
-        print_new_token_configuration_screen()
-        token = prompt_for_token()
-        if not token:
-            print(f"\n{RED}[!] Client token is required to connect. Exiting.{RESET}")
-            sys.exit(1)
-        set_device_token(token)
-        print(f"{GREEN}[+] Client token saved to config.json!{RESET}")
-    else:
-        saved_token = load_config().get("client_token") or load_config().get("device_token") or os.getenv("SHITCODE_CLIENT_TOKEN") or os.getenv("SHITCODE_DEVICE_TOKEN")
-        if saved_token:
-            token, _ = prompt_startup_token_choice(saved_token)
-            if not token:
-                print(f"\n{RED}[!] Client token is required to connect. Exiting.{RESET}")
-                sys.exit(1)
-        else:
-            print_new_token_configuration_screen()
-            token = prompt_for_token()
-            if not token:
-                print(f"\n{RED}[!] Client token is required to connect. Exiting.{RESET}")
-                sys.exit(1)
-            set_device_token(token)
-            print(f"{GREEN}[+] Client token saved to config.json!{RESET}")
-
-    try:
-        asyncio.run(run_client_loop(
-            device_token=token,
-            workspace_dir=str(Path(workspace_path).resolve()),
-            ask_permission=(tool_policy == "ask_everytime"),
-            tool_policy=tool_policy,
-            ask_on_readonly=bool(cfg.get("ask_on_readonly", False)),
-            default_timeout=int(cfg.get("default_timeout", 120) or 120),
-            tool_permissions=cfg.get("tool_permissions") if isinstance(cfg.get("tool_permissions"), dict) else {},
+    token = (
+        args.token
+        or ("" if args.reset_token else (
+            cfg.get("client_token")
+            or cfg.get("device_token")
+            or os.getenv("SHITCODE_CLIENT_TOKEN")
+            or os.getenv("SHITCODE_DEVICE_TOKEN")
+            or ""
         ))
+    ).strip()
+    if args.token:
+        set_device_token(token)
+
+    app = ShitCodeTUI(
+        token=token,
+        workspace_dir=workspace_path,
+        tool_policy=tool_policy,
+        ask_on_readonly=bool(cfg.get("ask_on_readonly", False)),
+        default_timeout=int(cfg.get("default_timeout", 120) or 120),
+        tool_permissions=cfg.get("tool_permissions") if isinstance(cfg.get("tool_permissions"), dict) else {},
+        just_updated_version=just_updated_ver,
+    )
+    try:
+        app.run()
     except KeyboardInterrupt:
-        print(f"\n\n{DIM}[*] ShitCode Client stopped by user.{RESET}")
+        pass
+    except Exception as tui_exc:
+        from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+        if is_smart_app_control_error(tui_exc):
+            print(f"\n{YELLOW}{format_smart_app_control_help()}{RESET}\n", flush=True)
+            sys.exit(3)
+        raise
+    if getattr(app, "_restart_requested", False):
+        import subprocess
+        bat_path = ROOT_DIR / "shitcode.bat"
+        if os.name == "nt" and bat_path.is_file():
+            relaunch_cmd = ["cmd.exe", "/c", str(bat_path), *sys.argv[1:]]
+            sys.exit(subprocess.call(relaunch_cmd))
+        relaunch_cmd = [sys.executable, str(ROOT_DIR / "shitcode.py"), *sys.argv[1:]]
+        if os.name == "nt":
+            sys.exit(subprocess.call(relaunch_cmd))
+        else:
+            os.execv(sys.executable, relaunch_cmd)
 
 
 if __name__ == "__main__":

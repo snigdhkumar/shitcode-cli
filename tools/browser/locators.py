@@ -9,15 +9,35 @@ import re
 from typing import Any, Dict
 
 _INTERACTIVE_ROLES = ("button", "link", "tab", "menuitem", "option", "combobox", "checkbox", "radio")
+_CSS_TAG_SELECTOR_RE = re.compile(
+    r"^(?:[a-zA-Z][a-zA-Z0-9_-]*(?:\[[^\]]+\]|\.[a-zA-Z_-][a-zA-Z0-9_-]*|#[a-zA-Z_-][a-zA-Z0-9_-]*|:[a-zA-Z-]+(?:\([^)]*\))?)+|[a-zA-Z][a-zA-Z0-9_-]*\s*[>+~]\s*.+)$"
+)
 
 
-async def smart_locate(page: Any, target: str) -> Any:
-    """Resolve an element on the page with minimal Playwright round-trips."""
+def _is_direct_selector(target: str) -> bool:
+    if target.startswith(("#", ".", "//", "xpath=", "css=", "[", "text=", "role=", "id=", "data-testid=")):
+        return True
+    if _CSS_TAG_SELECTOR_RE.match(target):
+        return True
+    return False
+
+
+async def smart_locate(page: Any, target: str, wait_mode: bool = False) -> Any:
+    """Resolve an element on the page with minimal Playwright round-trips.
+    When wait_mode=True (e.g. wait_for / assert_visible), returns a lazy union locator
+    without pre-evaluating count() == 0 so async DOM elements are waited on reliably.
+    """
     target = target.strip()
 
     # 0. Handle pseudo-selectors like button:has-text("...") or :text("...") with resilient fallback
     text_match = re.search(r':(?:has-text|text)\((["\']?)(.*?)\1\)', target, re.IGNORECASE)
     if text_match:
+        inner_text = text_match.group(2).strip()
+        if wait_mode:
+            base_loc = page.locator(target).first
+            if inner_text:
+                return base_loc.or_(page.get_by_text(inner_text, exact=False).first).first
+            return base_loc
         try:
             exact_loc = page.locator(target).first
             if await exact_loc.count() > 0:
@@ -25,7 +45,6 @@ async def smart_locate(page: Any, target: str) -> Any:
         except Exception:
             pass
 
-        inner_text = text_match.group(2).strip()
         if inner_text:
             combined = (
                 page.get_by_role("option", name=inner_text, exact=False)
@@ -40,9 +59,17 @@ async def smart_locate(page: Any, target: str) -> Any:
                 pass
             return page.locator(f":is(button, div, span, li, a, [role='option'], [role='button']):has-text({json.dumps(inner_text)})").first
 
-    # 1. Direct CSS / XPath / Playwright selector engines (including role=button[name="..."])
-    if target.startswith(("#", ".", "//", "xpath=", "css=", "[", "text=", "role=")):
+    # 1. Direct CSS / XPath / Playwright selector engines (including tag+attr CSS like button[type="submit"])
+    if _is_direct_selector(target):
         return page.locator(target).first
+
+    if wait_mode:
+        role_union = page.get_by_role(_INTERACTIVE_ROLES[0], name=target, exact=False)
+        for role in _INTERACTIVE_ROLES[1:]:
+            role_union = role_union.or_(page.get_by_role(role, name=target, exact=False))
+        input_union = page.get_by_placeholder(target, exact=False).or_(page.get_by_label(target, exact=False))
+        text_union = page.get_by_text(target, exact=False)
+        return role_union.or_(input_union).or_(text_union).first
 
     # 2. Combined ARIA Role union (1 round-trip instead of 8 sequential checks)
     try:

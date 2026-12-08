@@ -1,6 +1,7 @@
 """Window Enumeration, Focus & State Services.
 """
 
+import asyncio
 from typing import Any, Dict, List, Optional
 
 from tools.desktop.window.enumeration import (
@@ -15,17 +16,17 @@ from tools.desktop.window.manager import (
 
 async def windows_list() -> List[Dict[str, Any]]:
     """List open desktop application windows with id, title, and bounds."""
-    return list_desktop_windows()
+    return await asyncio.to_thread(list_desktop_windows)
 
 
 async def window_focus(title: Optional[str] = None, window_id: Optional[int | str] = None) -> Dict[str, Any]:
     """Bring target window to foreground."""
-    return focus_desktop_window(title=title, window_id=window_id)
+    return await asyncio.to_thread(focus_desktop_window, title=title, window_id=window_id)
 
 
 async def window_state(action: str, title: Optional[str] = None, window_id: Optional[int | str] = None) -> Dict[str, Any]:
     """Change window state (maximize, minimize, restore, close)."""
-    return set_desktop_window_state(action=action, title=title, window_id=window_id)
+    return await asyncio.to_thread(set_desktop_window_state, action=action, title=title, window_id=window_id)
 
 
 __all__ = [

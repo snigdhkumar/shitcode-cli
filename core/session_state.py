@@ -217,7 +217,10 @@ def update_session_context(
         rendered = rendered[:MAX_CONTEXT_CHARS].rstrip() + "\n"
         warning = f"Warning: CONTEXT.md exceeded {MAX_CONTEXT_CHARS} chars and was truncated. Keep entries concise."
 
-    ctx_path.write_text(rendered, encoding="utf-8")
+    with _LOCK:
+        tmp_path = ctx_path.with_name(f".{ctx_path.name}.{os.getpid()}.tmp")
+        tmp_path.write_text(rendered, encoding="utf-8")
+        os.replace(tmp_path, ctx_path)
     return {
         "ok": True,
         "session_id": get_active_session_info()["session_id"] or "default",
@@ -237,7 +240,10 @@ def replace_session_context(content: str) -> Dict[str, Any]:
         clean = clean[:MAX_CONTEXT_CHARS].rstrip() + "\n"
         warning = f"Warning: CONTEXT.md exceeded {MAX_CONTEXT_CHARS} chars and was truncated. Keep entries concise."
 
-    ctx_path.write_text(clean, encoding="utf-8")
+    with _LOCK:
+        tmp_path = ctx_path.with_name(f".{ctx_path.name}.{os.getpid()}.tmp")
+        tmp_path.write_text(clean, encoding="utf-8")
+        os.replace(tmp_path, ctx_path)
     return {
         "ok": True,
         "session_id": get_active_session_info()["session_id"] or "default",

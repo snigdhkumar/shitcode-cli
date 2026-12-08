@@ -21,39 +21,44 @@ def optimize_image_for_vision(
     try:
         from PIL import Image
 
-        im = Image.open(io.BytesIO(raw_bytes))
-        orig_w, orig_h = im.size
-        orig_kb = len(raw_bytes) // 1024
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            orig_w, orig_h = im.size
+            orig_kb = len(raw_bytes) // 1024
 
-        # If already lightweight (< max_payload_kb) and within bounds, keep original
-        if orig_kb <= max_payload_kb and max(orig_w, orig_h) <= max_dimension:
-            fmt = (im.format or "JPEG").lower()
-            mime = "image/jpeg" if fmt in ("jpeg", "jpg") else f"image/{fmt}"
-            return raw_bytes, mime, f"{orig_kb} KB, {orig_w}x{orig_h}"
+            # If already lightweight (< max_payload_kb) and within bounds, keep original
+            if orig_kb <= max_payload_kb and max(orig_w, orig_h) <= max_dimension:
+                fmt = (im.format or "JPEG").lower()
+                mime = "image/jpeg" if fmt in ("jpeg", "jpg") else f"image/{fmt}"
+                return raw_bytes, mime, f"{orig_kb} KB, {orig_w}x{orig_h}"
 
-        # Convert transparency/palette to clean white-background RGB for JPEG compression
-        if im.mode in ("RGBA", "LA", "P"):
-            rgb = Image.new("RGB", im.size, (255, 255, 255))
-            if im.mode == "RGBA":
-                rgb.paste(im, mask=im.split()[3])
+            # Convert transparency/palette to clean white-background RGB for JPEG compression
+            if im.mode in ("RGBA", "LA", "P"):
+                rgb = Image.new("RGB", im.size, (255, 255, 255))
+                if im.mode == "RGBA":
+                    rgb.paste(im, mask=im.split()[3])
+                else:
+                    with im.convert("RGBA") as conv:
+                        rgb.paste(conv)
+                work = rgb
+            elif im.mode != "RGB":
+                work = im.convert("RGB")
             else:
-                rgb.paste(im.convert("RGBA"))
-            im = rgb
-        elif im.mode != "RGB":
-            im = im.convert("RGB")
+                work = im.copy()
 
-        # Resize keeping aspect ratio if larger than max_dimension
-        if max(im.size) > max_dimension:
-            im.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+            try:
+                if max(work.size) > max_dimension:
+                    work.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
 
-        new_w, new_h = im.size
-        out = io.BytesIO()
-        im.save(out, format="JPEG", quality=quality, optimize=True)
-        compressed_bytes = out.getvalue()
-        comp_kb = len(compressed_bytes) // 1024
+                new_w, new_h = work.size
+                out = io.BytesIO()
+                work.save(out, format="JPEG", quality=quality, optimize=True)
+                compressed_bytes = out.getvalue()
+                comp_kb = len(compressed_bytes) // 1024
 
-        note = f"{comp_kb} KB (optimized from {orig_kb} KB, {new_w}x{new_h})"
-        return compressed_bytes, "image/jpeg", note
+                note = f"{comp_kb} KB (optimized from {orig_kb} KB, {new_w}x{new_h})"
+                return compressed_bytes, "image/jpeg", note
+            finally:
+                work.close()
     except Exception:
         # Fallback if PIL is unavailable or encounters error
         kb = len(raw_bytes) // 1024

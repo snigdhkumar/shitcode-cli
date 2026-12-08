@@ -39,7 +39,15 @@ def has_gui_display() -> bool:
 
 
 def safe_print(text: str = ""):
-    """Print text safely handling Windows non-UTF8 charmap encodings."""
+    """Print text safely handling Windows non-UTF8 charmap encodings and suppressing raw stdout in TUI/IPC modes."""
+    try:
+        from core import ipc as _ipc
+        if _ipc.is_enabled():
+            return
+    except Exception:
+        pass
+    if os.environ.get("SHITCODE_TUI_ACTIVE") == "1":
+        return
     try:
         print(text)
     except UnicodeEncodeError:
@@ -92,7 +100,16 @@ class BrowserManager:
         self._dialogs: deque = deque(maxlen=20)
         self._next_dialog_action: Dict[str, Any] = {"accept": True, "prompt_text": None}
         self._bg_tasks: set[asyncio.Task] = set()
-        self._lock = asyncio.Lock()
+        self._lock: Optional[asyncio.Lock] = None
+        self._lock_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    @property
+    def _async_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._lock is None or self._lock_loop is not loop:
+            self._lock = asyncio.Lock()
+            self._lock_loop = loop
+        return self._lock
 
     @classmethod
     def get_instance(cls) -> BrowserManager:
@@ -287,9 +304,11 @@ class BrowserManager:
             logger.debug(f"Route interception attach notice: {e}")
 
     async def _launch_browser(self, headless_preference: Optional[bool] = None) -> Tuple[Any, bool]:
-        """Launch Chromium browser context using 3-tier resilient fallback."""
+        """Launch Chromium browser context: always try headed first (bundled Chromium -> system Chrome/Edge),
+        and automatically fall back to headless only if headed fails or no display is available.
+        """
         gui_available = has_gui_display()
-        try_headed_first = gui_available and (headless_preference is not True)
+        prefer_headed = gui_available and (headless_preference is not True)
         last_error: Optional[Exception] = None
 
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -319,6 +338,7 @@ class BrowserManager:
                     "viewport": None,
                     "ignore_default_args": ["--enable-automation"],
                     "args": common_args,
+                    "timeout": 15000,
                 }
             else:
                 kwargs: Dict[str, Any] = {
@@ -326,6 +346,7 @@ class BrowserManager:
                     "headless": True,
                     "viewport": {"width": 1280, "height": 800},
                     "args": common_args,
+                    "timeout": 15000,
                 }
 
             if channel:
@@ -356,22 +377,34 @@ class BrowserManager:
             msg = str(err).lower()
             return "executable doesn't exist" in msg or "playwright install" in msg or "run 'playwright" in msg
 
-        # Attempt A: Standard Playwright Chromium in .browsers with auto-healing
-        for attempt in range(2):
-            if try_headed_first:
+        # Tier 1: Headed launch (Bundled Chromium first, then System Chrome / Edge)
+        if prefer_headed:
+            for attempt in range(2):
                 try:
                     ctx = await _try_launch_driver(headless=False)
                     return ctx, False
                 except Exception as e:
                     last_error = e
+                    logger.warning(f"Headed bundled Chromium launch failed (attempt {attempt + 1}): {e}")
                     if is_missing_binary_err(e) and attempt == 0:
                         logger.warning("Chromium executable missing. Auto-installing into .browsers/...")
-                        ok, msg = await asyncio.to_thread(ensure_browser_installed)
+                        ok, _msg = await asyncio.to_thread(ensure_browser_installed)
                         if ok:
                             continue
-                    try_headed_first = False
+                    break
 
-            # Headless fallback
+            for channel in ("chrome", "msedge"):
+                try:
+                    ctx = await _try_launch_driver(headless=False, channel=channel)
+                    return ctx, False
+                except Exception as ch_err:
+                    last_error = ch_err
+                    logger.warning(f"Headed system '{channel}' fallback failed: {ch_err}")
+
+            logger.warning("All headed browser attempts failed; falling back to headless mode.")
+
+        # Tier 2: Headless fallback (Bundled Chromium first, then System Chrome / Edge)
+        for attempt in range(2):
             try:
                 ctx = await _try_launch_driver(headless=True)
                 return ctx, True
@@ -379,18 +412,18 @@ class BrowserManager:
                 last_error = e
                 if is_missing_binary_err(e) and attempt == 0:
                     logger.warning("Chromium executable missing in headless attempt. Auto-installing...")
-                    ok, msg = await asyncio.to_thread(ensure_browser_installed)
+                    ok, _msg = await asyncio.to_thread(ensure_browser_installed)
                     if ok:
                         continue
                 break
 
-        # Attempt B: Fallback to System Chrome
         for channel in ("chrome", "msedge"):
             try:
-                ctx = await _try_launch_driver(headless=not gui_available, channel=channel)
-                return ctx, not gui_available
+                ctx = await _try_launch_driver(headless=True, channel=channel)
+                return ctx, True
             except Exception as ch_err:
-                logger.debug(f"Channel {channel} launch fallback notice: {ch_err}")
+                last_error = ch_err
+                logger.debug(f"Headless channel {channel} launch fallback notice: {ch_err}")
 
         raise RuntimeError(f"Could not launch browser: {last_error}")
 
@@ -445,11 +478,20 @@ class BrowserManager:
 
         try:
             from playwright.async_api import async_playwright
-        except ImportError:
-            return {"success": False, "error": "Playwright module not found after setup."}
+        except Exception as imp_err:
+            from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+            if is_smart_app_control_error(imp_err):
+                return {"success": False, "error": format_smart_app_control_help("Playwright/_greenlet.pyd")}
+            return {"success": False, "error": f"Playwright module unavailable: {imp_err}"}
 
         if self._playwright is None:
-            self._playwright = await async_playwright().start()
+            try:
+                self._playwright = await async_playwright().start()
+            except Exception as start_err:
+                from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+                if is_smart_app_control_error(start_err):
+                    return {"success": False, "error": format_smart_app_control_help("Playwright/_greenlet.pyd")}
+                return {"success": False, "error": f"Failed to start Playwright engine: {start_err}"}
 
         try:
             self._context, self._is_headless = await self._launch_browser(headless_preference=headless)
@@ -514,7 +556,7 @@ class BrowserManager:
         fast_mode: bool = True,
     ) -> Dict[str, Any]:
         """Launch or navigate built-in browser session and navigate to target URL."""
-        async with self._lock:
+        async with self._async_lock:
             return await self._open_internal(
                 url=url,
                 headless=headless,
@@ -523,7 +565,7 @@ class BrowserManager:
 
     async def click(self, selector: str, text: Optional[str] = None) -> Dict[str, Any]:
         """Click an interactive element on the page."""
-        async with self._lock:
+        async with self._async_lock:
             if not self.is_active():
                 return {"success": False, "error": "No active browser session. Call browser_open first."}
 
@@ -549,7 +591,7 @@ class BrowserManager:
 
     async def type_text(self, selector: str, text: str, press_enter: bool = False) -> Dict[str, Any]:
         """Type text into form fields or editable areas."""
-        async with self._lock:
+        async with self._async_lock:
             if not self.is_active():
                 return {"success": False, "error": "No active browser session. Call browser_open first."}
 
@@ -572,7 +614,7 @@ class BrowserManager:
 
     async def extract(self, format: str = "markdown", selector: Optional[str] = None) -> Dict[str, Any]:
         """Extract clean readable text, interactive element catalog, or structure from the page."""
-        async with self._lock:
+        async with self._async_lock:
             if not self.is_active():
                 return {"success": False, "error": "No active browser session. Call browser_open first."}
 
@@ -687,7 +729,7 @@ class BrowserManager:
             return {"success": False, "error": "No active browser session. Call browser_open first."}
 
         try:
-            screenshots_dir = ROOT_DIR / "screenshots"
+            screenshots_dir = SCREENSHOTS_DIR
             screenshots_dir.mkdir(parents=True, exist_ok=True)
             ext = "jpg" if format.lower() in ("jpeg", "jpg") else "png"
             filename = f"screenshot_{int(time.time())}_{uuid.uuid4().hex[:8]}.{ext}"
@@ -741,12 +783,12 @@ class BrowserManager:
 
     async def screenshot(self, full_page: bool = False, selector: Optional[str] = None, format: str = "png") -> Dict[str, Any]:
         """Capture screenshot and save to workspace screenshots directory."""
-        async with self._lock:
+        async with self._async_lock:
             return await self._screenshot_internal(full_page=full_page, selector=selector, format=format)
 
     async def actions(self, actions_list: list) -> Dict[str, Any]:
         """Execute a batch of sequential browser actions with live CLI reporting and failure diagnostics."""
-        async with self._lock:
+        async with self._async_lock:
             ready, msg = await self._ensure_ready()
             if not ready:
                 return {"success": False, "error": f"Failed to initialize browser engine: {msg}"}
@@ -860,7 +902,7 @@ class BrowserManager:
 
                     elif action_type in ("wait_for", "assert_visible"):
                         target = item.get("target") or item.get("selector") or ""
-                        loc = await smart_locate(self._page, target)
+                        loc = await smart_locate(self._page, target, wait_mode=True)
                         await loc.wait_for(state="visible", timeout=timeout if timeout > 3000 else 5000)
                         dur_ms = int((time.time() - t0) * 1000)
                         desc = f"{action_type} \"{target}\""
@@ -1132,7 +1174,7 @@ class BrowserManager:
 
     async def evaluate(self, expression: str, arg: Optional[Any] = None) -> Dict[str, Any]:
         """Execute arbitrary JavaScript expression in the active page context."""
-        async with self._lock:
+        async with self._async_lock:
             if not self.is_active():
                 return {"success": False, "error": "No active browser session. Call browser_open first."}
             try:
@@ -1159,7 +1201,7 @@ class BrowserManager:
         clear: bool = False,
     ) -> Dict[str, Any]:
         """Retrieve captured browser console messages and uncaught runtime errors."""
-        async with self._lock:
+        async with self._async_lock:
             logs_list = list(self._console_logs)
             if clear:
                 self._console_logs.clear()
@@ -1204,7 +1246,7 @@ class BrowserManager:
         clear: bool = False,
     ) -> Dict[str, Any]:
         """Retrieve captured HTTP network requests and responses (XHR/Fetch, status codes, timing, headers, payloads)."""
-        async with self._lock:
+        async with self._async_lock:
             reqs = list(self._network_requests)
             if clear:
                 self._network_requests.clear()
@@ -1271,7 +1313,7 @@ class BrowserManager:
 
     async def close(self) -> Dict[str, Any]:
         """Close the active built-in browser session and save profile."""
-        async with self._lock:
+        async with self._async_lock:
             return await self._cleanup()
 
     async def _cleanup(self) -> Dict[str, Any]:

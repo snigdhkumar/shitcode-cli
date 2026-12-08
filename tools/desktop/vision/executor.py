@@ -26,7 +26,9 @@ def _execute_sync_action(act: str, coord: Any, txt: str, kwargs: Dict[str, Any])
         coord = screen_mgr.scale_to_screen(coord[0], coord[1])
     if act == "screenshot":
         return screen_mgr.capture_screenshot()
-    if act == "mouse_move" and coord:
+    if act == "mouse_move":
+        if not coord:
+            return {"success": False, "ok": False, "error": "mouse_move requires 'coordinate' [x, y]."}
         return {"success": True, "ok": True, "position": ctrl.mouse_move(coord[0], coord[1])}
     if act in ("left_click", "right_click", "middle_click"):
         return {"success": True, "ok": True, "position": ctrl.click(coord[0] if coord else None, coord[1] if coord else None, button=act.replace("_click", ""))}
@@ -37,7 +39,9 @@ def _execute_sync_action(act: str, coord: Any, txt: str, kwargs: Dict[str, Any])
     if act in ("mouse_down", "mouse_up"):
         fn = ctrl.mouse_down if act == "mouse_down" else ctrl.mouse_up
         return {"success": True, "ok": True, "position": fn(coord[0] if coord else None, coord[1] if coord else None, button=kwargs.get("button", "left"))}
-    if act == "left_click_drag" and coord:
+    if act == "left_click_drag":
+        if not coord:
+            return {"success": False, "ok": False, "error": "left_click_drag requires 'coordinate' [x, y]."}
         fc = kwargs.get("from_coordinate") or kwargs.get("start_coordinate")
         if fc and len(fc) >= 2:
             fc = screen_mgr.scale_to_screen(fc[0], fc[1])
@@ -53,13 +57,23 @@ def _execute_sync_action(act: str, coord: Any, txt: str, kwargs: Dict[str, Any])
         return {"success": True, "ok": True}
     if act == "scroll":
         raw_s = kwargs.get("scroll") or kwargs.get("clicks") or kwargs.get("amount") or kwargs.get("delta_y") or kwargs.get("delta")
-        clicks = int(txt) if txt else int(raw_s if raw_s is not None else -3)
+        s_val = txt if txt else raw_s
+        if isinstance(s_val, str) and s_val.strip().lower() in ("up", "down"):
+            clicks = 3 if s_val.strip().lower() == "up" else -3
+        elif s_val is not None:
+            try:
+                clicks = int(float(s_val))
+            except (ValueError, TypeError):
+                clicks = -3
+        else:
+            clicks = -3
         ctrl.scroll(clicks)
         return {"success": True, "ok": True, "scroll": clicks}
     if act == "cursor_position":
         return {"success": True, "ok": True, "position": ctrl.get_cursor_position()}
     if act == "clipboard_write":
-        return copy_to_clipboard(txt)
+        clip_txt = txt if txt else str(kwargs.get("content") or "")
+        return copy_to_clipboard(clip_txt)
     if act == "clipboard_read":
         return read_from_clipboard()
     if act == "clipboard_paste":
@@ -69,11 +83,25 @@ def _execute_sync_action(act: str, coord: Any, txt: str, kwargs: Dict[str, Any])
         ctrl.hotkey("ctrl", "v")
         return {"success": True, "ok": True, "pasted": txt}
     if act == "window_focus":
-        res = focus_desktop_window(title=txt)
-        return {"success": res.get("ok", True), "ok": res.get("ok", True), "focused": txt}
+        wid = kwargs.get("window_id")
+        title_arg = kwargs.get("title") or (None if wid is not None else txt)
+        res = focus_desktop_window(title=title_arg, window_id=wid)
+        return {
+            "success": res.get("ok", False),
+            "ok": res.get("ok", False),
+            "focused": res.get("title") or title_arg or str(wid or ""),
+            **({"window_id": res["window_id"]} if "window_id" in res else {}),
+            **({"error": res["error"]} if "error" in res else {}),
+        }
     if act == "window_state":
-        res = set_desktop_window_state(action=txt or "restore", title=kwargs.get("title") or "")
-        return {"success": res.get("ok", False), "ok": res.get("ok", False), "window_state": txt, **({"error": res["error"]} if "error" in res else {})}
+        wid = kwargs.get("window_id")
+        res = set_desktop_window_state(action=txt or "restore", title=kwargs.get("title") or None, window_id=wid)
+        return {
+            "success": res.get("ok", False),
+            "ok": res.get("ok", False),
+            "window_state": txt,
+            **({"error": res["error"]} if "error" in res else {}),
+        }
     return {"success": False, "ok": False, "error": f"Unhandled action '{act}'."}
 
 

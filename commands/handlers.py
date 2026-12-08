@@ -586,12 +586,12 @@ def process_command(cmd_raw: str, state: Any, tools_map: Optional[Dict[str, Any]
 
     elif action in ("token", "/token") and arg.lower() not in ("reset", "clear"):
         cfg = load_config()
-        tok = cfg.get("device_token", "")
+        tok = cfg.get("client_token") or cfg.get("device_token") or ""
         masked = f"{tok[:10]}...{tok[-6:]}" if len(tok) > 16 else "(no token)"
-        print(f"\n{CYAN}● Stored Device Token:{RESET} {masked}")
+        print(f"\n{CYAN}● Stored Client Token:{RESET} {masked}")
         print(f"  {DIM}Tip: You can edit 'config.json' directly or run 'reset token' to configure a new one.{RESET}\n")
 
-    elif action in ("reset", "/reset", "reset-token", "/reset-token") or (action == "token" and arg.lower() in ("reset", "clear")):
+    elif action in ("reset", "/reset", "reset-token", "/reset-token") or (action in ("token", "/token") and arg.lower() in ("reset", "clear")):
         state.active_prompt = "confirm_reset_token"
         print(f"\n{BOLD}{YELLOW}[?] Are you sure you want to reset your saved device token? This will disconnect the active session. [y/N]{RESET}", flush=True)
 

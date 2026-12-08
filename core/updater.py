@@ -66,8 +66,9 @@ PRODUCTION_GATEWAY_URL = "wss://api.shitcode.in/ws/client"
 
 
 def parse_semver(ver_str: str) -> tuple[int, ...]:
-    """Parse semver string into a comparable tuple of integers."""
-    nums = re.findall(r"\d+", str(ver_str))
+    """Parse semver string (ignoring pre-release suffix) into a comparable tuple of integers."""
+    core_part = str(ver_str).split("-", 1)[0].split("+", 1)[0]
+    nums = re.findall(r"\d+", core_part)
     return tuple(int(n) for n in nums) if nums else (0,)
 
 
@@ -222,25 +223,38 @@ def _sync_dependencies(base_dir: Path, quiet: bool = False) -> None:
             env["PYTHONNOUSERSITE"] = "1"
             env.pop("PYTHONPATH", None)
             env.pop("PYTHONHOME", None)
+            cmd = [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "-q",
+                "--no-input",
+                "--disable-pip-version-check",
+                "--no-warn-script-location",
+            ]
+            if sys.platform == "win32":
+                cmd.append("--no-build-isolation")
+            cmd.extend(["-r", str(req_file)])
             res = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "install",
-                    "-q",
-                    "--no-input",
-                    "--disable-pip-version-check",
-                    "-r",
-                    str(req_file),
-                ],
+                cmd,
                 cwd=str(base_dir),
                 env=env,
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            if res.returncode != 0 and not quiet:
+            if res.returncode == 0:
+                try:
+                    import hashlib
+                    rt_env = os.environ.get("SHITCODE_RUNTIME_DIR", "").strip()
+                    rt_dir = Path(rt_env).resolve() if rt_env else (base_dir / "resources")
+                    if rt_dir.exists():
+                        req_hash = hashlib.sha256(req_file.read_bytes()).hexdigest()
+                        (rt_dir / ".deps_hash").write_text(req_hash + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+            elif not quiet:
                 print(f"{YELLOW}[!] Notice: Dependency update returned non-zero ({res.stderr.strip()}){RESET}")
     except Exception as e:
         if not quiet:
@@ -281,6 +295,7 @@ def execute_update_routine(
         if not quiet:
             print(f"\n{GREEN}[+] ShitCode CLI successfully updated to v{new_ver}!{RESET}")
             print(f"{CYAN}    What's new: https://shitcode.in/changelog/{RESET}")
+            print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}")
         return True
 
     if not quiet:
@@ -350,7 +365,9 @@ def execute_update_routine(
             if status_res.returncode == 0:
                 for line in status_res.stdout.splitlines():
                     if "skills/" in line and not line.startswith("??"):
-                        file_part = line.strip().split()[-1]
+                        file_part = line[3:].strip().strip('"')
+                        if " -> " in file_part:
+                            file_part = file_part.split(" -> ", 1)[-1].strip('"')
                         subprocess.run(
                             [git_bin, "checkout", "--", file_part],
                             cwd=str(base_dir),
@@ -425,15 +442,18 @@ def execute_update_routine(
     if not quiet:
         print(f"\n{GREEN}[+] ShitCode CLI successfully updated to v{new_ver}!{RESET}")
         print(f"{CYAN}    What's new: https://shitcode.in/changelog/{RESET}")
+        print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}")
     return True
 
 
-def consume_post_update_notice(root_dir: Optional[Path] = None) -> None:
-    """If the CLI was just updated on the previous launch, show a one-time changelog notice."""
+def consume_post_update_notice(root_dir: Optional[Path] = None, silent: bool = False) -> Optional[str]:
+    """If the CLI was just updated on the previous launch, show a one-time changelog & issues notice.
+    Returns the updated version string if a notice was consumed, else None.
+    """
     base_dir = root_dir or ROOT_DIR
     marker = base_dir / ".just_updated"
     if not marker.is_file():
-        return
+        return None
     ver = load_client_version(base_dir)
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
@@ -445,8 +465,11 @@ def consume_post_update_notice(root_dir: Optional[Path] = None) -> None:
         marker.unlink(missing_ok=True)
     except Exception:
         pass
-    print(f"\n{BOLD}{GREEN}[✓] Update finished! Now running ShitCode CLI v{ver}.{RESET}", flush=True)
-    print(f"{CYAN}    Check out what's new: https://shitcode.in/changelog/{RESET}\n", flush=True)
+    if not silent:
+        print(f"\n{BOLD}{GREEN}[✓] Update finished! Now running ShitCode CLI v{ver}.{RESET}", flush=True)
+        print(f"{CYAN}    Check out what's new: https://shitcode.in/changelog/{RESET}", flush=True)
+        print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}\n", flush=True)
+    return ver
 
 
 def _write_post_update_marker(base_dir: Path, version: str) -> None:
@@ -489,7 +512,8 @@ def auto_update_if_needed(root_dir: Optional[Path] = None) -> bool:
         new_ver = load_client_version(base_dir)
         _write_post_update_marker(base_dir, new_ver)
         print(f"\n{BOLD}{GREEN}[✓] Update ready (v{new_ver})! Please restart ShitCode CLI to apply.{RESET}", flush=True)
-        print(f"{CYAN}    Check out the changelog: https://shitcode.in/changelog/{RESET}\n", flush=True)
+        print(f"{CYAN}    Check out the changelog: https://shitcode.in/changelog/{RESET}", flush=True)
+        print(f"{DIM}    If you face any issues using this update, please visit https://shitcode.in/issues{RESET}\n", flush=True)
         return True
     print(f"{YELLOW}[!] Auto-update skipped; continuing with v{cur_ver}.{RESET}\n", flush=True)
     return False

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+_CONFIG_LOCK = threading.RLock()
 
 logger = logging.getLogger("shitcode.config")
 
@@ -36,6 +41,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "default_timeout": 120,
     "auto_bootstrap": True,
     "auto_update": True,
+    "telemetry_enabled": True,
     "max_context_chars": 0,
     "terminal": {
         "timeout": 120,
@@ -65,33 +71,47 @@ def is_internal_client_path(path: str | Path) -> bool:
 
 def load_config() -> Dict[str, Any]:
     """Load configuration from config.json, falling back to defaults."""
-    if not CONFIG_FILE.exists():
-        save_config(DEFAULT_CONFIG)
-        return DEFAULT_CONFIG.copy()
-    try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            merged = DEFAULT_CONFIG.copy()
-            merged.update(data)
-            # Sync client_token and device_token
-            c_tok = merged.get("client_token") or merged.get("device_token") or ""
-            merged["client_token"] = c_tok
-            merged["device_token"] = c_tok
-            return merged
-    except Exception as e:
-        logger.warning(f"Failed to read {CONFIG_FILE}: {e}, using defaults.")
-        return DEFAULT_CONFIG.copy()
+    with _CONFIG_LOCK:
+        if not CONFIG_FILE.exists():
+            fresh = copy.deepcopy(DEFAULT_CONFIG)
+            save_config(fresh)
+            return fresh
+        last_err: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                merged = copy.deepcopy(DEFAULT_CONFIG)
+                if isinstance(data, dict):
+                    merged.update(data)
+                c_tok = merged.get("client_token") or merged.get("device_token") or ""
+                merged["client_token"] = c_tok
+                merged["device_token"] = c_tok
+                return merged
+            except FileNotFoundError:
+                fresh = copy.deepcopy(DEFAULT_CONFIG)
+                save_config(fresh)
+                return fresh
+            except Exception as e:
+                last_err = e
+                if attempt < 2:
+                    time.sleep(0.05)
+        logger.warning(f"Failed to read {CONFIG_FILE}: {last_err}, using in-memory defaults without overwriting.")
+        return copy.deepcopy(DEFAULT_CONFIG)
 
 
 def save_config(cfg: Dict[str, Any]) -> None:
-    """Save configuration dictionary to config.json."""
-    try:
-        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2, ensure_ascii=False)
-            f.write("\n")
-    except Exception as e:
-        logger.error(f"Failed to save {CONFIG_FILE}: {e}")
+    """Atomically save configuration dictionary to config.json."""
+    with _CONFIG_LOCK:
+        try:
+            CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = CONFIG_FILE.with_name(f".{CONFIG_FILE.name}.{os.getpid()}.tmp")
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            os.replace(tmp_file, CONFIG_FILE)
+        except Exception as e:
+            logger.error(f"Failed to save {CONFIG_FILE}: {e}")
 
 
 def reset_device_token() -> None:

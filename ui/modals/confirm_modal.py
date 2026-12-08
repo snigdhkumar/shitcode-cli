@@ -34,8 +34,8 @@ class ConfirmModal(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-card"):
-            yield Static(self._title, classes="modal-title")
-            yield Static(self._message, classes="modal-body")
+            yield Static(self._title, classes="modal-title", markup=False)
+            yield Static(self._message, classes="modal-body", markup=False)
             with Horizontal(classes="modal-actions"):
                 yield Button(self._cancel_label, id="btn-confirm-cancel", classes="btn-secondary")
                 yield Button(

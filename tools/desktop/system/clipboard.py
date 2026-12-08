@@ -15,6 +15,9 @@ logger = logging.getLogger("shitcode.tools.desktop.system.clipboard")
 
 def copy_to_clipboard(text: str) -> Dict[str, Any]:
     """Copy text string to OS clipboard with native Win32 retry loop and pyperclip fallback."""
+    if text is None or text == "":
+        return {"success": False, "ok": False, "error": "Clipboard text cannot be empty."}
+    text = str(text)
     copied = False
     last_err = None
 
@@ -86,6 +89,10 @@ def read_from_clipboard() -> Dict[str, Any]:
                     data = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
                     if data is not None:
                         content = data
+                elif win32clipboard.IsClipboardFormatAvailable(win32con.CF_TEXT):
+                    raw_data = win32clipboard.GetClipboardData(win32con.CF_TEXT)
+                    if raw_data is not None:
+                        content = raw_data.decode("utf-8", errors="replace") if isinstance(raw_data, bytes) else str(raw_data)
                 if content is not None:
                     break
             except Exception as e:
@@ -110,6 +117,24 @@ def read_from_clipboard() -> Dict[str, Any]:
                 except Exception as e:
                     last_err = e
                     time.sleep(0.03)
+        except Exception as e:
+            last_err = e
+
+    if content is None and sys.platform == "win32":
+        try:
+            import subprocess
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            p = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=no_win,
+                timeout=3,
+            )
+            if p.returncode == 0 and p.stdout is not None:
+                content = p.stdout.rstrip("\r\n")
         except Exception as e:
             last_err = e
 

@@ -57,7 +57,7 @@ def _open_in_editor(target: Path) -> None:
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
     try:
         if editor:
-            subprocess.run(shlex.split(editor) + [str(target)])
+            subprocess.run(shlex.split(editor, posix=(os.name != "nt")) + [str(target)])
         elif os.name == "nt":
             subprocess.Popen(["notepad.exe", str(target)])
         else:

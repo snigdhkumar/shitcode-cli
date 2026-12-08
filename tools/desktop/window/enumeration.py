@@ -92,7 +92,7 @@ def list_desktop_windows() -> List[Dict[str, Any]]:
                         "desktop": parts[1],
                         "pid": int(parts[2]),
                         "bounds": [int(parts[3]), int(parts[4]), int(parts[5]), int(parts[6])],
-                        "title": parts[7] if len(parts) > 7 else "",
+                        "title": parts[8] if len(parts) > 8 else parts[7],
                     })
         except Exception as e:
             logger.debug(f"Linux wmctrl error: {e}")
@@ -100,9 +100,20 @@ def list_desktop_windows() -> List[Dict[str, Any]]:
     return windows
 
 
-def find_window_hwnd(app_name: Optional[str] = None, window_id: Optional[str | int] = None) -> Optional[int]:
-    """Find target window HWND by app name, window ID, or top-level active window."""
+def find_window_hwnd(app_name: Optional[str] = None, window_id: Optional[str | int] = None) -> Optional[int | str]:
+    """Find target window HWND/ID by app name, window ID, or top-level active window."""
     if not _IS_WIN:
+        wins = list_desktop_windows()
+        if window_id:
+            wid_str = str(window_id).strip().lower()
+            for w in wins:
+                if str(w.get("id", "")).strip().lower() == wid_str:
+                    return w["id"]
+        if app_name:
+            needle = app_name.strip().lower()
+            for w in wins:
+                if needle in str(w.get("title", "")).lower():
+                    return w["id"]
         return None
     try:
         import win32gui

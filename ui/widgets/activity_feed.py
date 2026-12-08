@@ -167,10 +167,27 @@ class ActivityFeed(Vertical):
 
     def set_expanded(self, expanded: bool) -> None:
         self._expanded = bool(expanded)
-        if self.is_mounted:
+        if not self.is_mounted:
+            return
+        try:
             btn = self.query_one("#btn-act-expand", Button)
             btn.label = Text("Compact [^O]" if self._expanded else "Expand [^O]")
-            self._rebuild_all()
+        except Exception:
+            pass
+        # Update existing mounted tool cards in-place to avoid sync remove_children/mount DOM races
+        for item in self._items:
+            if item.get("kind") != "tool":
+                continue
+            cid = str(item.get("call_id") or "")
+            ref = self._card_refs.get(cid)
+            if not ref:
+                continue
+            try:
+                body_txt = self._format_tool_body(item)
+                ref["body"].update(body_txt)
+                ref["body"].display = bool(body_txt)
+            except Exception:
+                pass
 
     def toggle_expanded(self) -> bool:
         self.set_expanded(not self._expanded)
@@ -195,9 +212,20 @@ class ActivityFeed(Vertical):
         scroll = self.query_one("#activity-scroll", VerticalScroll)
         should_scroll = self._is_near_bottom(scroll)
         self._mount_item(scroll, item)
+        self._prune_dom(scroll)
         self._update_counter()
         if should_scroll:
             scroll.scroll_end(animate=False)
+
+    def _prune_dom(self, scroll: VerticalScroll) -> None:
+        children = list(scroll.children)
+        excess = len(children) - 120
+        if excess > 0:
+            for old_child in children[:excess]:
+                cid = getattr(old_child, "call_id", None)
+                if cid and cid in self._card_refs:
+                    self._card_refs.pop(cid, None)
+                old_child.remove()
 
     def record_tool_start(self, call_id: str, tool: str, arguments: Dict[str, Any], time_str: str) -> None:
         item = {
@@ -220,6 +248,7 @@ class ActivityFeed(Vertical):
         scroll = self.query_one("#activity-scroll", VerticalScroll)
         should_scroll = self._is_near_bottom(scroll)
         self._mount_item(scroll, item)
+        self._prune_dom(scroll)
         self._update_counter()
         if should_scroll:
             scroll.scroll_end(animate=False)

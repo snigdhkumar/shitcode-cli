@@ -48,14 +48,18 @@ try:
 except Exception as e:
     logger.warning(f"Failed to load search tools: {e}")
 
-# 4. Code Execution & Scraping
+# 4. Code Execution & Scraping (isolated per tool so one missing dep never drops the other)
 try:
     from tools.execution import execute_code
-    from tools.scraping import web_extract
     _register(execute_code)
+except Exception as e:
+    logger.warning(f"Failed to load execute_code tool: {e}")
+
+try:
+    from tools.scraping import web_extract
     _register(web_extract)
 except Exception as e:
-    logger.warning(f"Failed to load execution/scraping tools: {e}")
+    logger.warning(f"Failed to load web_extract tool: {e}")
 
 # 5. Self-Improving Skills & Active Session Context
 try:
@@ -103,32 +107,41 @@ try:
 except Exception as e:
     logger.warning(f"Failed to load media tools: {e}")
 
-# 8. Desktop & Computer Control Automation
+# 8. Desktop & Computer Control Automation (isolated per subpackage so one missing OS dep never drops all 10 tools)
 try:
-    from tools.desktop import (
-        clipboard_read,
-        clipboard_write,
-        computer,
-        computer_actions,
-        desktop_interact,
-        desktop_snapshot,
-        system_info,
-        window_focus,
-        window_state,
-        windows_list,
-    )
+    from tools.desktop.accessibility import desktop_interact, desktop_snapshot
     _register(desktop_snapshot)
     _register(desktop_interact)
+except Exception as e:
+    logger.warning(f"Failed to load desktop accessibility tools: {e}")
+
+try:
+    from tools.desktop.vision import computer, computer_actions
     _register(computer)
     _register(computer_actions)
+except Exception as e:
+    logger.warning(f"Failed to load desktop vision tools: {e}")
+
+try:
+    from tools.desktop.window import window_focus, window_state, windows_list
     _register(windows_list)
     _register(window_focus)
     _register(window_state)
+except Exception as e:
+    logger.warning(f"Failed to load desktop window tools: {e}")
+
+try:
+    from tools.desktop.system.clipboard import clipboard_read, clipboard_write
     _register(clipboard_write)
     _register(clipboard_read)
+except Exception as e:
+    logger.warning(f"Failed to load desktop clipboard tools: {e}")
+
+try:
+    from tools.desktop.system.telemetry import system_info
     _register(system_info)
 except Exception as e:
-    logger.warning(f"Failed to load desktop tools: {e}")
+    logger.warning(f"Failed to load system_info tool: {e}")
 
 
 def register_all_tools(server: MCPServer) -> List[str]:

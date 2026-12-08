@@ -153,6 +153,9 @@ def ensure_browser_installed(interactive: bool = True, force: bool = False) -> T
                 if ret != 0:
                     return False, f"Failed to install browser engine package. See {log_file}."
             except Exception as e:
+                from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+                if is_smart_app_control_error(e):
+                    return False, format_smart_app_control_help("playwright")
                 return False, f"Error installing browser engine package: {e}"
 
         if force or not is_chromium_installed():
@@ -171,6 +174,9 @@ def ensure_browser_installed(interactive: bool = True, force: bool = False) -> T
                     if ret != 0:
                         return False, f"Failed to download Chromium. See {log_file}."
             except Exception as e:
+                from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+                if is_smart_app_control_error(e):
+                    return False, format_smart_app_control_help("chromium")
                 return False, f"Error downloading Chromium: {e}"
 
         return True, f"Chromium browser engine ready in {browsers_dir}."

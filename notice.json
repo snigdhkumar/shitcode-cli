@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "id": "2026-12-notice-1",
+  "level": "info",
+  "target": "all",
+  "title": "Notice",
+  "message": "If you face any issues using this update, please visit our issues & fixes page.",
+  "url": "https://shitcode.in/issues",
+  "url_label": "View fixes"
+}

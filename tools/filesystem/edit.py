@@ -86,8 +86,8 @@ def patch_file(
         return f"Error writing patched content to '{path}': {e}"
 
     # Generate unified diff
-    orig_lines = content.splitlines(keepends=True)
-    new_lines = new_content.splitlines(keepends=True)
+    orig_lines = content.splitlines()
+    new_lines = new_content.splitlines()
     diff = list(
         difflib.unified_diff(
             orig_lines,
@@ -97,7 +97,7 @@ def patch_file(
             lineterm="",
         )
     )
-    diff_text = "".join(diff)
+    diff_text = "\n".join(diff)
     return f"Successfully patched '{path}'.\n\n```diff\n{diff_text}\n```"
 
 
@@ -158,8 +158,8 @@ def multi_patch_file(
         return f"Error saving multi-patched content to '{path}': {e}"
 
     # Generate unified diff
-    orig_lines = original_content.splitlines(keepends=True)
-    new_lines = current_content.splitlines(keepends=True)
+    orig_lines = original_content.splitlines()
+    new_lines = current_content.splitlines()
     diff = list(
         difflib.unified_diff(
             orig_lines,
@@ -169,5 +169,5 @@ def multi_patch_file(
             lineterm="",
         )
     )
-    diff_text = "".join(diff)
+    diff_text = "\n".join(diff)
     return f"Successfully applied {len(target_replacements)} atomic patches to '{path}'.\n\n```diff\n{diff_text}\n```"

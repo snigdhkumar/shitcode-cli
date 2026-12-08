@@ -61,13 +61,33 @@ case "$ARCH" in
         ;;
 esac
 
-# 1. Download & extract isolated Python 3.12 runtime if missing
+# 1. Download & extract isolated Python 3.12 runtime if missing or runtime_id changed
+RUNTIME_ID_FILE="$RUNTIME_DIR/.runtime_id"
+MANIFEST_FILE="$SCRIPT_DIR/core/runtime_manifest.json"
+BOOTSTRAP_LOCK="$RUNTIME_DIR/.bootstrap.lock"
+EXPECTED_RUNTIME_ID=""
+if [ -f "$MANIFEST_FILE" ] && command -v python3 >/dev/null 2>&1; then
+    EXPECTED_RUNTIME_ID="$(MANIFEST_FILE="$MANIFEST_FILE" PLAT_KEY="$PLAT_KEY" python3 -c 'import json,os; m=json.load(open(os.environ["MANIFEST_FILE"])); print(m.get("platforms",{}).get(os.environ["PLAT_KEY"],{}).get("runtime_id",""))' 2>/dev/null || true)"
+fi
+SAVED_RUNTIME_ID=""
+if [ -f "$RUNTIME_ID_FILE" ]; then
+    SAVED_RUNTIME_ID="$(tr -d '[:space:]' < "$RUNTIME_ID_FILE")"
+fi
+
+NEED_RUNTIME=0
 if [ ! -x "$PY_BIN" ]; then
+    NEED_RUNTIME=1
+elif [ -n "$EXPECTED_RUNTIME_ID" ] && [ "$SAVED_RUNTIME_ID" != "$EXPECTED_RUNTIME_ID" ]; then
+    NEED_RUNTIME=1
+fi
+
+if [ "$NEED_RUNTIME" -eq 1 ]; then
     echo "  [runtime] Setting up isolated runtime ($PLAT_KEY)..."
+    echo "$$" > "$BOOTSTRAP_LOCK"
     TMP_DIR="$RUNTIME_DIR/.tmp-py-$$"
     mkdir -p "$TMP_DIR"
     TAR_FILE="$TMP_DIR/python.tar.gz"
-    trap 'rm -rf "$TMP_DIR"' EXIT
+    trap 'rm -rf "$TMP_DIR" "$BOOTSTRAP_LOCK"' EXIT
 
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL -o "$TAR_FILE" "$PY_URL" >>"$SETUP_LOG" 2>&1
@@ -94,13 +114,17 @@ if [ ! -x "$PY_BIN" ]; then
     tar -xzf "$TAR_FILE" -C "$TMP_DIR" >>"$SETUP_LOG" 2>&1
     rm -rf "$PY_DIR"
     mv "$TMP_DIR/python" "$PY_DIR"
-    rm -rf "$TMP_DIR"
+    rm -rf "$TMP_DIR" "$BOOTSTRAP_LOCK"
     trap - EXIT
 
     if [ ! -x "$PY_BIN" ]; then
         echo "  [error] Runtime binary missing after extraction."
         exit 1
     fi
+    if [ -n "$EXPECTED_RUNTIME_ID" ]; then
+        printf '%s\n' "$EXPECTED_RUNTIME_ID" > "$RUNTIME_ID_FILE"
+    fi
+    rm -f "$DEPS_HASH_FILE"
 fi
 
 # 2. Sync isolated pip dependencies when requirements.txt changes
@@ -127,7 +151,7 @@ if [ "$CUR_REQ_HASH" != "$SAVED_REQ_HASH" ]; then
 fi
 
 if [ "$SETUP_ONLY" -eq 1 ]; then
-    if ! "$PY_BIN" -c "import sys; sys.path.insert(0, '$SCRIPT_DIR'); from core.browser_installer import is_browser_ready; sys.exit(0 if is_browser_ready() else 1)" >/dev/null 2>&1; then
+    if ! SC_SCRIPT_DIR="$SCRIPT_DIR" "$PY_BIN" -c "import os, sys; sys.path.insert(0, os.environ['SC_SCRIPT_DIR']); from core.browser_installer import is_browser_ready; sys.exit(0 if is_browser_ready() else 1)" >/dev/null 2>&1; then
         echo "  [browser] Installing Chromium automation engine..."
         "$PY_BIN" -m playwright install chromium chromium-headless-shell >>"$SETUP_LOG" 2>&1 || \
             "$PY_BIN" -m playwright install chromium >>"$SETUP_LOG" 2>&1 || true

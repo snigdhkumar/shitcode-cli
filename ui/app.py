@@ -37,6 +37,8 @@ from ui.modals import (
     PermissionModal,
     PermissionsModal,
     ScreenshotsModal,
+    SessionsModal,
+    SettingsModal,
     SkillsModal,
     TokenModal,
     UpdateModal,
@@ -93,10 +95,13 @@ class ShitCodeTUI(App[None]):
         default_timeout: int = 120,
         tool_permissions: Optional[Dict[str, str]] = None,
         connect_tunnel: bool = True,
+        just_updated_version: Optional[str] = None,
     ) -> None:
         super().__init__()
         self._token = (token or "").strip()
         self._connect_tunnel = connect_tunnel
+        self._just_updated_version = just_updated_version
+        self._active_notice: Optional[Dict[str, Any]] = None
         self._ui_bus = UIEventBus()
         self._unsub_bus = None
         self._tunnel_task: Optional[asyncio.Task] = None
@@ -128,6 +133,7 @@ class ShitCodeTUI(App[None]):
             yield Button(Text("Policy: Auto"), id="btn-hdr-policy", classes="hdr-btn")
 
         yield Button(Text(""), id="update-banner")
+        yield Button(Text(""), id="notice-banner")
 
         with Horizontal(id="body-split"):
             with Vertical(id="main-pane"):
@@ -152,11 +158,23 @@ class ShitCodeTUI(App[None]):
         yield CommandBar(on_command=self._handle_slash_command)
 
     def on_mount(self) -> None:
+        import os
+        os.environ["SHITCODE_TUI_ACTIVE"] = "1"
         self._unsub_bus = self._ui_bus.subscribe(self._on_bus_event)
         self._apply_responsive_layout(self.size.width)
         self._refresh_header()
         pending = self.query_one(DiffPanel).refresh_changes()
         self.query_one(SessionSidebar).refresh_summary(self.state, pending)
+
+        if self._just_updated_version:
+            feed = self.query_one(ActivityFeed)
+            feed.add_log(
+                f"Update finished! Now running ShitCode CLI v{self._just_updated_version}. "
+                "Changelog: https://shitcode.in/changelog/ — If you face any issues using this update, please visit https://shitcode.in/issues",
+                level="info",
+            )
+
+        self.run_worker(self._load_remote_notice(), exclusive=False)
 
         if not self._token:
             self.state.ws_status = "auth_error"
@@ -472,6 +490,8 @@ class ShitCodeTUI(App[None]):
             ("diff:accept_all", "Files: Accept All Pending Changes", "A"),
             ("diff:reject_all", "Files: Reject All Pending Changes", "R"),
             ("policy:cycle", "Security: Switch Tool Policy", "Tab"),
+            ("modal:sessions", "Session: Manage, Switch & Delete Sessions", "/sessions"),
+            ("modal:settings", "Settings: Context Method, Timeout & Safety", "/settings"),
             ("modal:permissions", "Security: Change Tool Permissions", "/permissions"),
             ("modal:skills", "Skills: Manage Custom Skills", "Ctrl+K"),
             ("modal:screenshots", "Media: Session Screenshots", "/screenshots"),
@@ -503,6 +523,10 @@ class ShitCodeTUI(App[None]):
                 self.query_one(DiffPanel).reject_all_files()
             elif act == "policy:cycle":
                 self._cycle_policy_now()
+            elif act == "modal:sessions":
+                self._open_sessions_modal()
+            elif act == "modal:settings":
+                self._open_settings_modal()
             elif act == "modal:permissions":
                 self._open_permissions_modal()
             elif act == "modal:skills":
@@ -531,9 +555,13 @@ class ShitCodeTUI(App[None]):
         self.push_screen(CommandPaletteModal(commands), _on_pick)
 
     def action_show_files(self) -> None:
+        if isinstance(self.screen, ModalScreen):
+            return
         self._switch_tab("files")
 
     def action_open_skills(self) -> None:
+        if isinstance(self.screen, ModalScreen):
+            return
         def _after(_ok: bool) -> None:
             pending = self.query_one(DiffPanel).refresh_changes()
             self.query_one(SessionSidebar).refresh_summary(self.state, pending)
@@ -541,14 +569,24 @@ class ShitCodeTUI(App[None]):
         self.push_screen(SkillsModal(), _after)
 
     def action_toggle_sidebar(self) -> None:
-        self._sidebar_visible = not self._sidebar_visible
-        self._sidebar_user_override = self._sidebar_visible
-        sb = self.query_one(SessionSidebar)
-        sb.set_class(not self._sidebar_visible, "hidden")
+        if isinstance(self.screen, ModalScreen) or not self.is_mounted:
+            return
+        try:
+            self._sidebar_visible = not self._sidebar_visible
+            self._sidebar_user_override = self._sidebar_visible
+            sb = self.query_one(SessionSidebar)
+            sb.set_class(not self._sidebar_visible, "hidden")
+        except Exception:
+            pass
 
     def action_toggle_expand(self) -> None:
-        expanded = self.query_one(ActivityFeed).toggle_expanded()
-        self.state.expanded_request_view = expanded
+        if isinstance(self.screen, ModalScreen) or not self.is_mounted:
+            return
+        try:
+            expanded = self.query_one(ActivityFeed).toggle_expanded()
+            self.state.expanded_request_view = expanded
+        except Exception:
+            pass
 
     def action_stop_latest_tool(self) -> None:
         if not self.state.active_tool_tasks:
@@ -569,74 +607,86 @@ class ShitCodeTUI(App[None]):
         self.query_one(SessionSidebar).refresh_summary(self.state, pending)
 
     def action_cycle_policy(self) -> None:
-        cbar = self.query_one(CommandBar)
-        if not isinstance(self.screen, ModalScreen) and cbar.has_active_suggestions():
-            cbar.complete_selected_suggestion()
+        if isinstance(self.screen, ModalScreen):
+            self.screen.focus_next()
             return
-        if isinstance(self.screen, ModalScreen) or self._is_typing_in_input():
+        try:
+            cbar = self.query_one(CommandBar)
+            if cbar.has_active_suggestions():
+                cbar.complete_selected_suggestion()
+                return
+        except Exception:
+            pass
+        if self._is_typing_in_input():
             self.screen.focus_next()
             return
         self._cycle_policy_now()
 
+    def _can_diff_shortcut(self) -> bool:
+        return (not isinstance(self.screen, ModalScreen)) and (not self._is_typing_in_input()) and self._active_tab == "files"
+
     def action_diff_accept_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).accept_active_file()
 
     def action_diff_reject_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).reject_active_file()
 
     def action_diff_accept_all(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).accept_all_files()
 
     def action_diff_reject_all(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).reject_all_files()
 
     def action_diff_accept_hunk(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).accept_hunk()
 
     def action_diff_reject_hunk(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).reject_hunk()
 
     def action_diff_next_hunk(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).move_hunk(1)
 
     def action_diff_prev_hunk(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).move_hunk(-1)
 
     def action_diff_next_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).move_file(1)
 
     def action_diff_prev_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).move_file(-1)
 
     def action_diff_reveal_file(self) -> None:
-        if self._is_typing_in_input() or self._active_tab != "files":
+        if not self._can_diff_shortcut():
             return
         self.query_one(DiffPanel).reveal_active_file()
 
     def action_quit_app(self) -> None:
         self.state.is_running = False
         if self.state.ws:
-            asyncio.create_task(self.state.ws.close())
+            try:
+                asyncio.create_task(self.state.ws.close())
+            except Exception:
+                pass
         self.exit()
 
     # ---------------- Modal & Action Helpers ----------------
@@ -720,8 +770,34 @@ class ShitCodeTUI(App[None]):
         banner.label = Text(f"Update v{new_version} installed — Click here to Restart CLI")
         banner.add_class("visible")
         self.query_one(ActivityFeed).add_log(
-            f"Update v{new_version} installed cleanly! Click the top banner or open /update to Restart CLI.",
+            f"Update v{new_version} installed cleanly! Click the top banner or open /update to Restart CLI. "
+            "Changelog: https://shitcode.in/changelog/ | Issues & fixes: https://shitcode.in/issues",
             level="info",
+        )
+
+    async def _load_remote_notice(self) -> None:
+        try:
+            from core.notices import fetch_active_notice
+            notice = await asyncio.to_thread(fetch_active_notice, "cli", 3.0)
+        except Exception:
+            notice = None
+        if not notice or not self.is_mounted:
+            return
+        self._active_notice = notice
+        title = notice.get("title") or ""
+        msg = notice.get("message") or ""
+        url = notice.get("url") or ""
+        level = notice.get("level") or "info"
+        summary = f"{title}: {msg}" if (title and msg) else (title or msg)
+        suffix = f" ({url} — click to open/dismiss)" if url else " (click to dismiss)"
+        banner = self.query_one("#notice-banner", Button)
+        banner.remove_class("level-info", "level-warning", "level-error")
+        banner.add_class(f"level-{level}", "visible")
+        banner.label = Text(f"Notice: {summary}{suffix}")
+        log_lvl = "error" if level == "error" else ("warn" if level == "warning" else "info")
+        self.query_one(ActivityFeed).add_log(
+            f"[Notice] {summary}" + (f" — {url}" if url else ""),
+            level=log_lvl,
         )
 
     def _restart_cli(self) -> None:
@@ -733,6 +809,47 @@ class ShitCodeTUI(App[None]):
             except Exception:
                 pass
         self.exit()
+
+    def _open_sessions_modal(self) -> None:
+        def _on_changed(sess: Dict[str, Any]) -> None:
+            ws = str(sess.get("workspace_dir") or self.state.workspace_dir)
+            if ws and Path(ws).is_dir():
+                apply_workspace(ws)
+                self.state.workspace_dir = ws
+            self._refresh_header()
+            self.query_one(ContextPanel).refresh_context()
+            pending = self.query_one(DiffPanel).refresh_changes()
+            self.query_one(SessionSidebar).refresh_summary(self.state, pending)
+            self.query_one(ActivityFeed).add_log(
+                f"Active session: {sess.get('title') or sess.get('id')} ({ws})",
+                level="info",
+            )
+
+        self.push_screen(
+            SessionsModal(
+                current_workspace=self.state.workspace_dir,
+                on_session_changed=_on_changed,
+            )
+        )
+
+    def _open_settings_modal(self) -> None:
+        def _on_changed(snap: Dict[str, Any]) -> None:
+            self.state.tool_policy = str(snap.get("tool_policy") or self.state.tool_policy)
+            self.state.ask_permission = self.state.tool_policy == "ask_everytime"
+            self.state.ask_on_readonly = bool(snap.get("ask_on_readonly", self.state.ask_on_readonly))
+            self.state.default_timeout = int(snap.get("default_timeout", self.state.default_timeout) or 120)
+            self._refresh_header()
+            self.query_one(ContextPanel).refresh_context()
+            pending = self.query_one(DiffPanel).refresh_changes()
+            self.query_one(SessionSidebar).refresh_summary(self.state, pending)
+
+        self.push_screen(
+            SettingsModal(
+                on_settings_changed=_on_changed,
+                on_open_permissions=self._open_permissions_modal,
+                on_open_sessions=self._open_sessions_modal,
+            )
+        )
 
     def _open_update_modal(self) -> None:
         self.push_screen(
@@ -752,6 +869,10 @@ class ShitCodeTUI(App[None]):
             self.query_one(DiffPanel).select_file(str(payload))
         elif action == "open_files_tab":
             self._switch_tab("files")
+        elif action == "open_sessions":
+            self._open_sessions_modal()
+        elif action == "open_settings":
+            self._open_settings_modal()
         elif action == "open_permissions":
             self._open_permissions_modal()
         elif action == "open_skills":
@@ -777,7 +898,11 @@ class ShitCodeTUI(App[None]):
         arg = parts[1].strip() if len(parts) > 1 else ""
         feed = self.query_one(ActivityFeed)
 
-        if cmd in ("diff", "files"):
+        if cmd in ("sessions", "session"):
+            self._open_sessions_modal()
+        elif cmd in ("settings", "setting", "config"):
+            self._open_settings_modal()
+        elif cmd in ("diff", "files"):
             self._switch_tab("files")
             if arg.lower() == "accept all":
                 self.query_one(DiffPanel).accept_all_files()
@@ -811,7 +936,13 @@ class ShitCodeTUI(App[None]):
                     apply_workspace(str(target))
                     self.state.workspace_dir = str(target)
                     set_workspace_dir(str(target))
+                    try:
+                        from core.cli_sessions import update_active_session_workspace
+                        update_active_session_workspace(str(target))
+                    except Exception:
+                        pass
                     self._refresh_header()
+                    self.query_one(ContextPanel).refresh_context()
                     pending = self.query_one(DiffPanel).refresh_changes()
                     self.query_one(SessionSidebar).refresh_summary(self.state, pending)
                     feed.add_log(f"Workspace switched to: {target}", level="info")
@@ -889,3 +1020,21 @@ class ShitCodeTUI(App[None]):
                 self._restart_cli()
             else:
                 self._open_update_modal()
+        elif bid == "notice-banner":
+            notice = self._active_notice
+            if notice:
+                url = str(notice.get("url") or "").strip()
+                if url:
+                    try:
+                        import webbrowser
+                        webbrowser.open(url)
+                    except Exception:
+                        pass
+                try:
+                    from core.notices import dismiss_notice_id
+                    dismiss_notice_id(str(notice.get("id") or ""))
+                except Exception:
+                    pass
+                self._active_notice = None
+            banner = self.query_one("#notice-banner", Button)
+            banner.remove_class("visible")

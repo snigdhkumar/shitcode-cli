@@ -11,6 +11,8 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Input, Static
 
 TUI_SLASH_COMMANDS: List[Tuple[str, str]] = [
+    ("/sessions", "Manage, switch, create, rename & delete sessions"),
+    ("/settings", "Context method, execution timeout, shell & safety settings"),
     ("/diff", "Review pending file changes"),
     ("/files", "Open Files & Diffs panel"),
     ("/activity", "Switch to live Activity feed"),
@@ -88,7 +90,8 @@ class CommandBar(Vertical):
         self._selected_idx = 0
         self._window_start = 0
         sug = self.query_one("#command-suggestions", Vertical)
-        sug.remove_children()
+        for ch in list(sug.children):
+            ch.remove()
         sug.remove_class("visible")
 
     def _sync_window(self) -> None:
@@ -105,7 +108,8 @@ class CommandBar(Vertical):
 
     def _render_suggestions(self) -> None:
         sug = self.query_one("#command-suggestions", Vertical)
-        sug.remove_children()
+        for ch in list(sug.children):
+            ch.remove()
         total = len(self._matches)
         if total == 0:
             sug.mount(Static("[dim]No matching commands.[/dim]", classes="cmd-sug-pager"))

@@ -74,7 +74,7 @@ def _html_to_markdown(html_content: str, char_limit: int = 50000) -> str:
 async def web_extract(
     urls: Optional[Union[str, List[str]]] = None,
     format: str = "markdown",
-    char_limit: int = 25000,
+    char_limit: Optional[int] = None,
     url: Optional[str] = None,
 ) -> str:
     """Extract clean text or markdown content from one or more web URLs.
@@ -82,15 +82,25 @@ async def web_extract(
     Args:
         urls: A URL string or list of URLs to fetch and extract content from.
         format: Extraction format: 'markdown' or 'text' (default 'markdown').
-        char_limit: Maximum total characters across all fetched URLs (default 25000).
+        char_limit: Maximum total characters across all fetched URLs (defaults to config scraping.char_limit or 25000).
         url: Alias for a single URL string.
     """
     raw_target = urls if urls is not None else url
     if raw_target is None:
         return "Error: URL parameter ('url' or 'urls') is required."
 
+    if char_limit is None:
+        try:
+            from core.config import load_config
+            scrape_cfg = load_config().get("scraping")
+            if isinstance(scrape_cfg, dict) and scrape_cfg.get("char_limit"):
+                char_limit = int(scrape_cfg["char_limit"])
+        except Exception:
+            pass
+    effective_limit = int(char_limit) if char_limit is not None else 25000
+
     target_urls: List[str] = [raw_target] if isinstance(raw_target, str) else list(raw_target)
-    total_budget = max(1000, min(int(char_limit), 50000))
+    total_budget = max(1000, min(effective_limit, 100000))
     per_url_limit = max(1000, total_budget // max(1, len(target_urls)))
 
     async def _fetch_one(client: httpx.AsyncClient, u: str) -> str:

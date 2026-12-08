@@ -178,9 +178,12 @@ class SkillsModal(ModalScreen[bool]):
                 self._set_status("[#f17268]Invalid skill name or category.[/]")
                 return
             dst_dir = (SKILLS_DIR / sk_cat / sk_name).resolve()
+            if not dst_dir.is_relative_to(SKILLS_DIR.resolve()):
+                self._set_status("[#f17268]Invalid skill destination path.[/]")
+                return
             if dst_dir.exists():
                 shutil.rmtree(dst_dir, ignore_errors=True)
-            shutil.copytree(p, dst_dir)
+            shutil.copytree(p, dst_dir, dirs_exist_ok=True)
             if not (dst_dir / "SKILL.md").is_file() and skill_md.name != "SKILL.md":
                 shutil.copy2(skill_md, dst_dir / "SKILL.md")
             self._set_status(f"[#4cc38a]Imported skill folder '{escape(sk_name)}'.[/]")

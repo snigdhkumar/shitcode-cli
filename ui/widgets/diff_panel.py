@@ -164,7 +164,8 @@ class DiffPanel(Vertical):
 
         # 1. File list (compact 2-line rows with middle-ellipsized names)
         flist = self.query_one("#diff-file-list", VerticalScroll)
-        flist.remove_children()
+        for ch in list(flist.children):
+            ch.remove()
         if not self._pending:
             flist.mount(Static("[dim]No pending file changes.[/dim]"))
         else:
@@ -191,7 +192,8 @@ class DiffPanel(Vertical):
         # 2. Active file detail & hunks
         active = self._get_active()
         hscroll = self.query_one("#diff-hunks-scroll", VerticalScroll)
-        hscroll.remove_children()
+        for ch in list(hscroll.children):
+            ch.remove()
         title_w = self.query_one("#diff-active-title", Static)
 
         if not active:
@@ -268,9 +270,9 @@ class DiffPanel(Vertical):
             return
         res = file_review.review_file_change(active["path"], "accept", None, self._get_workspace())
         if res.get("ok"):
-            self._set_notice(f"[#4cc38a]Accepted {Path(active['path']).name}.[/]")
+            self._set_notice(f"[#4cc38a]Accepted {escape(Path(active['path']).name)}.[/]")
         else:
-            self._set_notice(f"[#f17268]{res.get('error', 'Accept failed.')}[/]")
+            self._set_notice(f"[#f17268]{escape(str(res.get('error', 'Accept failed.')))}[/]")
         self.refresh_changes()
 
     def reject_active_file(self) -> None:
@@ -285,11 +287,11 @@ class DiffPanel(Vertical):
             res = file_review.review_file_change(active["path"], "reject", None, self._get_workspace())
             if res.get("ok"):
                 if res.get("merged_preserved_manual_edits"):
-                    self._set_notice(f"[#4cc38a]Reverted AI changes in {fname} while preserving manual edits.[/]")
+                    self._set_notice(f"[#4cc38a]Reverted AI changes in {escape(fname)} while preserving manual edits.[/]")
                 else:
-                    self._set_notice(f"[#4cc38a]Reverted {fname} cleanly.[/]")
+                    self._set_notice(f"[#4cc38a]Reverted {escape(fname)} cleanly.[/]")
             else:
-                self._set_notice(f"[#e3a74f]{res.get('error', 'Revert failed.')}[/]")
+                self._set_notice(f"[#e3a74f]{escape(str(res.get('error', 'Revert failed.')))}[/]")
             self.refresh_changes()
 
         self.app.push_screen(
@@ -308,9 +310,9 @@ class DiffPanel(Vertical):
         hi = self._selected_hunk_idx if hunk_idx is None else hunk_idx
         res = file_review.review_file_change(active["path"], "accept", hi, self._get_workspace())
         if res.get("ok"):
-            self._set_notice(f"[#4cc38a]Accepted hunk #{hi + 1} in {Path(active['path']).name}.[/]")
+            self._set_notice(f"[#4cc38a]Accepted hunk #{hi + 1} in {escape(Path(active['path']).name)}.[/]")
         else:
-            self._set_notice(f"[#f17268]{res.get('error', 'Accept hunk failed.')}[/]")
+            self._set_notice(f"[#f17268]{escape(str(res.get('error', 'Accept hunk failed.')))}[/]")
         self.refresh_changes()
 
     def reject_hunk(self, hunk_idx: Optional[int] = None) -> None:
@@ -325,9 +327,9 @@ class DiffPanel(Vertical):
                 return
             res = file_review.review_file_change(active["path"], "reject", hi, self._get_workspace())
             if res.get("ok"):
-                self._set_notice(f"[#4cc38a]Reverted hunk #{hi + 1} in {fname}.[/]")
+                self._set_notice(f"[#4cc38a]Reverted hunk #{hi + 1} in {escape(fname)}.[/]")
             else:
-                self._set_notice(f"[#f17268]{res.get('error', 'Reject hunk failed.')}[/]")
+                self._set_notice(f"[#f17268]{escape(str(res.get('error', 'Reject hunk failed.')))}[/]")
             self.refresh_changes()
 
         self.app.push_screen(
@@ -380,7 +382,7 @@ class DiffPanel(Vertical):
         target = active.get("resolvedPath") or active.get("path") or ""
         if target:
             _reveal_in_os(target)
-            self._set_notice(f"[#4cc38a]Revealed {Path(target).name}.[/]")
+            self._set_notice(f"[#4cc38a]Revealed {escape(Path(target).name)}.[/]")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
@@ -27,7 +28,7 @@ class WorkspaceModal(ModalScreen[Optional[str]]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-card"):
             yield Static("Switch Active Workspace", classes="modal-title")
-            yield Static(f"Current: [dim]{self._current}[/dim]", classes="modal-subtitle")
+            yield Static(f"Current: [dim]{escape(str(self._current))}[/dim]", classes="modal-subtitle")
             yield Input(value=self._current, placeholder="Enter project folder path...", id="ws-input", classes="modal-input")
             yield Static("", id="ws-error", classes="modal-subtitle")
             with Horizontal(classes="modal-actions"):
@@ -50,7 +51,7 @@ class WorkspaceModal(ModalScreen[Optional[str]]):
             try:
                 target.mkdir(parents=True, exist_ok=True)
             except Exception as e:
-                self.query_one("#ws-error", Static).update(f"[#f17268]Could not create folder: {e}[/]")
+                self.query_one("#ws-error", Static).update(f"[#f17268]Could not create folder: {escape(str(e))}[/]")
                 return
         if not target.is_dir():
             self.query_one("#ws-error", Static).update("[#f17268]Path is not a directory.[/]")

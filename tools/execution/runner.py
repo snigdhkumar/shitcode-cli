@@ -86,7 +86,7 @@ runpy.run_path(_TARGET, run_name="__main__")
 @with_error_reporting("execute_code")
 def execute_code(
     code: str,
-    timeout: int = 60,
+    timeout: int = 120,
     task_id: Optional[str] = None,
     reset: bool = False,
 ) -> str:
@@ -94,7 +94,7 @@ def execute_code(
 
     Args:
         code: Python source code string to execute.
-        timeout: Execution timeout in seconds (default 60).
+        timeout: Execution timeout in seconds (default 120).
         task_id: Optional task/session identifier (SNITRIX compatibility).
         reset: Reset sandbox state (SNITRIX compatibility).
     """

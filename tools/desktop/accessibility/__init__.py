@@ -4,12 +4,14 @@ Provides token-efficient UI element discovery (snapshots) and headless element a
 
 from typing import Any, Dict, Optional
 
+from core.reporter import with_error_reporting
 from tools.desktop.accessibility.dispatch import dispatch_element_action
 from tools.desktop.accessibility.ref_map import resolve_ref
 from tools.desktop.accessibility.session import run_in_sta
 from tools.desktop.accessibility.tree_walker import capture_tree_snapshot
 
 
+@with_error_reporting("desktop_snapshot")
 async def desktop_snapshot(
     app_name: Optional[str] = None,
     window_id: Optional[str | int] = None,
@@ -52,6 +54,7 @@ def _verify_app_name(entry: Dict[str, Any], app_name: Optional[str]) -> Optional
     return None
 
 
+@with_error_reporting("desktop_interact")
 async def desktop_interact(
     ref: str,
     action: str = "click",

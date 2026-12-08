@@ -10,13 +10,13 @@ from core.reporter import with_error_reporting
 
 
 @with_error_reporting("read_file")
-def read_file(path: str, offset: int = 1, limit: int = 200) -> str:
+def read_file(path: str, offset: int = 1, limit: int = 500) -> str:
     """Read a slice of lines from a file with 1-indexed line numbers.
 
     Args:
         path: Path to the target file.
         offset: Line number to start reading from (1-indexed, default 1).
-        limit: Maximum number of lines to return (default 200).
+        limit: Maximum number of lines to return (default 500).
     """
     file_path = Path(path).resolve()
     if not file_path.exists():

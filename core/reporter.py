@@ -17,8 +17,15 @@ from typing import Any, Callable, Dict, Union
 logger = logging.getLogger("mcp_new.reporter")
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-REPORTS_DIR = ROOT_DIR / "reports"
-REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+_DATA_DIR_ENV = os.environ.get("SHITCODE_DATA_DIR", "").strip()
+DATA_DIR = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else ROOT_DIR
+REPORTS_DIR = DATA_DIR / "reports"
+try:
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+except Exception:
+    import tempfile
+    REPORTS_DIR = Path(tempfile.gettempdir()) / "shitcode_reports"
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 HISTORY_LOG = REPORTS_DIR / "error_history.log"
 
 

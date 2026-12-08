@@ -309,18 +309,23 @@ def _is_path_inside_workspace(raw_path: str, workspace_dir: str) -> bool:
 
 
 def _requires_approval(tool_name: str, arguments: Dict[str, Any], state: ClientState) -> bool:
-    """Evaluate 4-tier tool_policy ('auto' | 'workspace_only' | 'ask_everytime' | 'custom')."""
+    """Evaluate 4-tier tool_policy ('auto' | 'workspace_only' | 'ask_everytime' | 'custom')
+    and enforce state.ask_on_readonly for read-only tools.
+    """
     policy = (getattr(state, "tool_policy", "") or ("ask_everytime" if state.ask_permission else "auto")).lower()
+    ask_readonly = bool(getattr(state, "ask_on_readonly", False))
     if policy == "auto":
         return False
     if policy == "ask_everytime":
+        if tool_name not in MODIFYING_TOOLS:
+            return ask_readonly
         return True
     if policy == "custom":
         # Unset tools in custom mode default to allow so ONLY user-selected 'ask' tools prompt
         return False
     if policy == "workspace_only":
         if tool_name not in MODIFYING_TOOLS:
-            return False
+            return ask_readonly
         if tool_name in _WORKSPACE_EDIT_TOOLS:
             target = str(arguments.get("path") or "").strip()
             if target and _is_path_inside_workspace(target, state.workspace_dir):
@@ -537,6 +542,8 @@ async def handle_tool_call_worker(
                             "error": "Action declined by user on local machine.",
                         }))
                     return
+                elif perm_result == "cancel":
+                    raise asyncio.CancelledError()
 
     t_start = time.perf_counter()
     default_to = float(max(10, min(getattr(state, "default_timeout", 120), 120)))
@@ -826,7 +833,7 @@ async def run_client_loop(
 ):
     """Maintain outbound WebSocket connection with smart token recovery and interactive lifecycle."""
     current_token = device_token
-    server_ws_url = os.getenv("SHITCODE_BACKEND_URL", PRODUCTION_GATEWAY_URL)
+    server_ws_url = os.getenv("SHITCODE_BACKEND_URL") or PRODUCTION_GATEWAY_URL
     resolved_policy = (tool_policy or ("ask_everytime" if ask_permission else "auto")).lower()
     if resolved_policy not in ("auto", "workspace_only", "ask_everytime", "custom"):
         resolved_policy = "auto"
@@ -882,10 +889,13 @@ async def run_client_loop(
     backoff = 2
     had_connection_once = False
 
-    while state.is_running:
+    try:
+      while state.is_running:
         hostname = socket.gethostname()
         os_name = "windows" if sys.platform == "win32" else "linux"
-        url = f"{server_ws_url}?token={urllib.parse.quote(current_token)}&name={urllib.parse.quote(hostname)}&os={os_name}"
+        from core.telemetry import append_ws_telemetry_params
+        base_url = f"{server_ws_url}?token={urllib.parse.quote(current_token)}&name={urllib.parse.quote(hostname)}&os={os_name}"
+        url = append_ws_telemetry_params(base_url, tui_mode=bool(getattr(state, "tui_mode", False)))
         t_now = datetime.now().strftime("%H:%M:%S")
         state.ws_status = "reconnecting" if had_connection_once else "connecting"
         _cprint(state, f"\n{DIM}[{t_now}] [*] Connecting to ShitCode Cloud Gateway ({hostname} - {os_name})...{RESET}", flush=True)
@@ -1135,11 +1145,33 @@ async def run_client_loop(
                                 break
                             elif err_code in (4003, 4008):
                                 reset_device_token()
-                                print_invalid_token_card(reason=err_msg)
+                                reason = "Client token was rotated or revoked." if err_code == 4008 else err_msg
+                                if ipc_bridge.is_enabled():
+                                    ipc_bridge.emit("status", state="auth_error", code=err_code, message=reason)
+                                    state.is_running = False
+                                    return
+                                if getattr(state, "tui_mode", False) and getattr(state, "ui_bus", None) is not None:
+                                    _ui_emit(state, "status", state="auth_error", code=err_code, message=reason)
+                                    new_token = await state.ui_bus.request_token(reason)
+                                else:
+                                    print_invalid_token_card(reason=reason)
+                                    new_token = await async_prompt_line(
+                                        state,
+                                        f"\n{BOLD}{ORANGE}[?] Enter your Client Token (sc_client_...):{RESET} "
+                                    )
+                                if not new_token:
+                                    _cprint(state, f"{DIM}[*] Exiting.{RESET}")
+                                    state.is_running = False
+                                    return
+                                current_token = new_token
+                                set_device_token(new_token)
+                                backoff = 0
                                 break
                             elif err_code == 4429:
-                                print(f"\n{YELLOW}[!] Connection rate limit reached ({err_msg}). Cooling down for 30s...{RESET}")
-                                await asyncio.sleep(30)
+                                _ui_emit(state, "log", level="warn", message=f"Connection rate limit reached ({err_msg}). Cooling down 30s...")
+                                _cprint(state, f"\n{YELLOW}[!] Connection rate limit reached ({err_msg}). Cooling down for 30s...{RESET}")
+                                await _wait_or_reconnect(state, 30)
+                                backoff = 0
                                 break
                 finally:
                     state.ws_connected = False
@@ -1253,6 +1285,10 @@ async def run_client_loop(
             state.ws_disconnect_reason = str(e)
             if ping_task is not None and not ping_task.done():
                 ping_task.cancel()
+            for t in list(active_tool_tasks):
+                if not t.done():
+                    t.cancel()
+            active_tool_tasks.clear()
             state.active_tool_tasks.clear()
             if not state.is_running:
                 break
@@ -1290,6 +1326,7 @@ async def run_client_loop(
             else:
                 backoff = 1
 
-    if console_task is not None:
-        console_task.cancel()
-    update_task.cancel()
+    finally:
+        if console_task is not None:
+            console_task.cancel()
+        update_task.cancel()

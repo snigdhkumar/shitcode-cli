@@ -5,7 +5,9 @@ Allows inspecting, polling, tailing logs, and terminating long-running backgroun
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -16,8 +18,14 @@ from core.reporter import with_error_reporting
 logger = logging.getLogger("mcp_new.terminal.process")
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-LOGS_DIR = ROOT_DIR / "logs"
-LOGS_DIR.mkdir(parents=True, exist_ok=True)
+_DATA_DIR_ENV = os.environ.get("SHITCODE_DATA_DIR", "").strip()
+DATA_DIR = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else ROOT_DIR
+LOGS_DIR = DATA_DIR / "logs"
+try:
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+except Exception:
+    LOGS_DIR = Path(tempfile.gettempdir()) / "shitcode_logs"
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Background processes registry: {session_id: dict}
 BG_PROCESSES: Dict[str, Dict[str, Any]] = {}

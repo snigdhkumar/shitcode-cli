@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 CLI_ROOT = Path(__file__).resolve().parent.parent
-BIN_DIR = CLI_ROOT / ".bin"
+_DATA_DIR_ENV = os.environ.get("SHITCODE_DATA_DIR", "").strip()
+DATA_DIR = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else CLI_ROOT
+BIN_DIR = DATA_DIR / ".bin"
 FFMPEG_DIR = BIN_DIR / "ffmpeg"
 
 
@@ -74,7 +76,15 @@ def ensure_ffmpeg_installed() -> Tuple[bool, str, bool]:
     """
     existing = get_existing_ffmpeg_path()
     if existing:
-        return True, existing, False
+        try:
+            proc = subprocess.run([existing, "-version"], capture_output=True, text=True, timeout=5)
+            if proc.returncode == 0:
+                return True, existing, False
+        except Exception as run_err:
+            from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+            if is_smart_app_control_error(run_err):
+                return False, format_smart_app_control_help("ffmpeg.exe"), False
+            return False, f"FFmpeg binary could not run ({existing}): {run_err}", False
 
     print(f"\n{'='*64}", flush=True)
     print("  [*] ShitCode Video Engine: Initializing Universal FFmpeg Setup", flush=True)
@@ -91,6 +101,14 @@ def ensure_ffmpeg_installed() -> Tuple[bool, str, bool]:
             import imageio_ffmpeg
             exe = imageio_ffmpeg.get_ffmpeg_exe()
             if exe and Path(exe).is_file():
+                try:
+                    test_proc = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=5)
+                    if test_proc.returncode != 0:
+                        pass
+                except Exception as run_err:
+                    from core.app_control import format_smart_app_control_help, is_smart_app_control_error
+                    if is_smart_app_control_error(run_err):
+                        return False, format_smart_app_control_help("ffmpeg.exe"), False
                 # Make a convenient link/copy in shitcode-cli/.bin/ffmpeg/
                 try:
                     FFMPEG_DIR.mkdir(parents=True, exist_ok=True)

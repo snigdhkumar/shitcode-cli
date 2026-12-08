@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 
+from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -42,9 +43,16 @@ class BrowserModal(ModalScreen[bool]):
         self._refresh_status()
 
     def _set_log(self, msg: str) -> None:
-        self.query_one("#br-log-line", Static).update(msg)
+        if not self.is_mounted:
+            return
+        try:
+            self.query_one("#br-log-line", Static).update(msg)
+        except Exception:
+            pass
 
     def _refresh_status(self) -> None:
+        if not self.is_mounted:
+            return
         try:
             from core.browser_installer import (
                 get_playwright_browsers_dir,
@@ -66,44 +74,47 @@ class BrowserModal(ModalScreen[bool]):
             engine_txt = "[#4cc38a]Installed & Ready[/]" if ready else "[#e3a74f]Not Installed[/]"
             pw_txt = "[#4cc38a]OK[/]" if pw_ok else "[#f17268]Missing[/]"
             cr_txt = "[#4cc38a]OK[/]" if cr_ok else "[#f17268]Missing[/]"
-            active_txt = f"[#4cc38a]Active ({mgr._page.url})[/]" if (active and mgr._page) else "[dim]Inactive[/dim]"
+            active_txt = f"[#4cc38a]Active ({escape(str(mgr._page.url))})[/]" if (active and mgr._page) else "[dim]Inactive[/dim]"
             prof_txt = "[#4cc38a]Saved logins/cookies[/]" if has_profile else "[dim]Fresh profile[/dim]"
 
             summary = (
                 f"Engine:    {engine_txt}\n"
                 f"Playwright:{pw_txt}   Chromium: {cr_txt}\n"
                 f"Session:   {active_txt}\n"
-                f"Profile:   {prof_txt} ({PROFILE_DIR.name})\n"
-                f"Location:  [dim]{browsers_dir}[/dim]"
+                f"Profile:   {prof_txt} ({escape(PROFILE_DIR.name)})\n"
+                f"Location:  [dim]{escape(str(browsers_dir))}[/dim]"
             )
         except Exception as e:
             self._is_installed = False
-            summary = f"[#f17268]Browser module error: {e}[/]"
+            summary = f"[#f17268]Browser module error: {escape(str(e))}[/]"
 
-        self.query_one("#br-status-body", Static).update(summary)
-        toggle_btn = self.query_one("#btn-br-toggle-install", Button)
-        if self._is_installed:
-            toggle_btn.label = Text("Uninstall")
-            toggle_btn.set_class(True, "btn-danger")
-            toggle_btn.set_class(False, "btn-secondary")
-        else:
-            toggle_btn.label = Text("Install")
-            toggle_btn.set_class(False, "btn-danger")
-            toggle_btn.set_class(True, "btn-secondary")
+        try:
+            self.query_one("#br-status-body", Static).update(summary)
+            toggle_btn = self.query_one("#btn-br-toggle-install", Button)
+            if self._is_installed:
+                toggle_btn.label = Text("Uninstall")
+                toggle_btn.set_class(True, "btn-danger")
+                toggle_btn.set_class(False, "btn-secondary")
+            else:
+                toggle_btn.label = Text("Install")
+                toggle_btn.set_class(False, "btn-danger")
+                toggle_btn.set_class(True, "btn-secondary")
+        except Exception:
+            pass
 
     async def _run_open(self, url: str) -> None:
         self._busy = True
-        self._set_log(f"[#e3a74f]Opening {url}…[/]")
+        self._set_log(f"[#e3a74f]Opening {escape(url)}…[/]")
         try:
             from tools.browser.manager import BrowserManager
             mgr = BrowserManager.get_instance()
             res = await mgr.open(url)
             if res.get("success"):
-                self._set_log(f"[#4cc38a]{res.get('message') or 'Browser opened.'}[/]")
+                self._set_log(f"[#4cc38a]{escape(str(res.get('message') or 'Browser opened.'))}[/]")
             else:
-                self._set_log(f"[#f17268]{res.get('error') or 'Failed to open browser.'}[/]")
+                self._set_log(f"[#f17268]{escape(str(res.get('error') or 'Failed to open browser.'))}[/]")
         except Exception as e:
-            self._set_log(f"[#f17268]Failed: {e}[/]")
+            self._set_log(f"[#f17268]Failed: {escape(str(e))}[/]")
         finally:
             self._busy = False
             self._refresh_status()
@@ -115,11 +126,11 @@ class BrowserModal(ModalScreen[bool]):
             from core.browser_installer import ensure_browser_installed
             ok, msg = await asyncio.to_thread(ensure_browser_installed, False)
             if ok:
-                self._set_log(f"[#4cc38a]{msg}[/]")
+                self._set_log(f"[#4cc38a]{escape(str(msg))}[/]")
             else:
-                self._set_log(f"[#f17268]{msg}[/]")
+                self._set_log(f"[#f17268]{escape(str(msg))}[/]")
         except Exception as e:
-            self._set_log(f"[#f17268]Install failed: {e}[/]")
+            self._set_log(f"[#f17268]Install failed: {escape(str(e))}[/]")
         finally:
             self._busy = False
             self._refresh_status()
@@ -137,20 +148,21 @@ class BrowserModal(ModalScreen[bool]):
 
             bdir = get_playwright_browsers_dir()
             removed = 0
+            import asyncio
             if bdir.exists():
                 for child in list(bdir.iterdir()):
                     if child.name.startswith("chromium") or child.name.startswith("ffmpeg"):
                         if child.is_dir():
-                            shutil.rmtree(child, ignore_errors=True)
+                            await asyncio.to_thread(shutil.rmtree, child, True)
                         else:
-                            child.unlink(missing_ok=True)
+                            await asyncio.to_thread(child.unlink, True)
                         removed += 1
             if removed > 0:
                 self._set_log("[#4cc38a]Chromium browser uninstalled cleanly.[/]")
             else:
                 self._set_log("[dim]Browser binaries were already removed.[/dim]")
         except Exception as e:
-            self._set_log(f"[#f17268]Uninstall error: {e}[/]")
+            self._set_log(f"[#f17268]Uninstall error: {escape(str(e))}[/]")
         finally:
             self._busy = False
             self._refresh_status()
@@ -162,13 +174,14 @@ class BrowserModal(ModalScreen[bool]):
             mgr = BrowserManager.get_instance()
             if mgr.is_active():
                 await mgr.close()
+            import asyncio
             if PROFILE_DIR.exists():
-                shutil.rmtree(PROFILE_DIR, ignore_errors=True)
-                self._set_log(f"[#4cc38a]Browser data cleared ({PROFILE_DIR.name}).[/]")
+                await asyncio.to_thread(shutil.rmtree, PROFILE_DIR, True)
+                self._set_log(f"[#4cc38a]Browser data cleared ({escape(PROFILE_DIR.name)}).[/]")
             else:
                 self._set_log("[dim]Browser data is already empty.[/dim]")
         except Exception as e:
-            self._set_log(f"[#f17268]Clear data error: {e}[/]")
+            self._set_log(f"[#f17268]Clear data error: {escape(str(e))}[/]")
         finally:
             self._busy = False
             self._refresh_status()

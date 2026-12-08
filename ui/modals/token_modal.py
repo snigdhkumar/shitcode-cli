@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -28,9 +29,9 @@ class TokenModal(ModalScreen[Optional[str]]):
         with Vertical(classes="modal-card"):
             yield Static("Client Token Configuration", classes="modal-title")
             if self._reason:
-                yield Static(f"[#e3a74f]{self._reason}[/]", classes="modal-subtitle")
+                yield Static(f"[#e3a74f]{escape(str(self._reason))}[/]", classes="modal-subtitle")
             elif self._current_masked:
-                yield Static(f"Current token: [bold]{self._current_masked}[/bold]", classes="modal-subtitle")
+                yield Static(f"Current token: [bold]{escape(str(self._current_masked))}[/bold]", classes="modal-subtitle")
             yield Static(
                 "Get your Client Token at [bold]https://dashboard.shitcode.in[/bold] → Devices → Copy Token.",
                 classes="modal-subtitle",
