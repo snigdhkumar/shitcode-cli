@@ -56,6 +56,7 @@ class BrowserModal(ModalScreen[bool]):
         try:
             from core.browser_installer import (
                 get_playwright_browsers_dir,
+                is_browser_downloading,
                 is_browser_ready,
                 is_chromium_installed,
                 is_playwright_installed,
@@ -64,6 +65,7 @@ class BrowserModal(ModalScreen[bool]):
 
             mgr = BrowserManager.get_instance()
             ready = is_browser_ready()
+            downloading = is_browser_downloading()
             pw_ok = is_playwright_installed()
             cr_ok = is_chromium_installed()
             self._is_installed = bool(cr_ok)
@@ -71,7 +73,12 @@ class BrowserModal(ModalScreen[bool]):
             browsers_dir = get_playwright_browsers_dir()
             has_profile = PROFILE_DIR.exists() and any(PROFILE_DIR.iterdir()) if PROFILE_DIR.exists() else False
 
-            engine_txt = "[#4cc38a]Installed & Ready[/]" if ready else "[#e3a74f]Not Installed[/]"
+            if ready:
+                engine_txt = "[#4cc38a]Installed & Ready[/]"
+            elif downloading:
+                engine_txt = "[#6ab0f3]Downloading in background...[/]"
+            else:
+                engine_txt = "[#e3a74f]Not Installed[/]"
             pw_txt = "[#4cc38a]OK[/]" if pw_ok else "[#f17268]Missing[/]"
             cr_txt = "[#4cc38a]OK[/]" if cr_ok else "[#f17268]Missing[/]"
             active_txt = f"[#4cc38a]Active ({escape(str(mgr._page.url))})[/]" if (active and mgr._page) else "[dim]Inactive[/dim]"

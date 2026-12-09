@@ -82,9 +82,8 @@ if /i not "!CUR_REQ_HASH!"=="!SAVED_REQ_HASH!" (
     if errorlevel 1 exit /b 1
 )
 
-REM 3. If --setup-only (called by installer), also install Chromium browser engine quietly
+REM 3. If --setup-only (called by installer), stop after essential runtime & dependencies; Chromium downloads in background inside TUI
 if "!SETUP_ONLY!"=="1" (
-    call :setup_browser
     exit /b 0
 )
 

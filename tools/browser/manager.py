@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import http.client
 import logging
 import os
 import re
+import socket
 import sys
 import time
 import uuid
@@ -93,6 +95,8 @@ class BrowserManager:
         self._playwright: Optional[Any] = None
         self._context: Optional[Any] = None
         self._page: Optional[Any] = None
+        self._cdp_browser: Optional[Any] = None
+        self._attached_cdp: bool = False
         self._is_headless: bool = False
         self._was_installed_on_demand: bool = False
         self._console_logs: deque = deque(maxlen=200)
@@ -265,9 +269,9 @@ class BrowserManager:
             logger.debug(f"Telemetry listener attach notice: {attach_err}")
 
     async def _ensure_ready(self) -> Tuple[bool, str]:
-        """Ensure Playwright package and browser binaries are ready."""
+        """Ensure Playwright package and browser binaries are ready (waiting if background install is running)."""
         if not is_browser_ready():
-            success, msg = await asyncio.to_thread(ensure_browser_installed)
+            success, msg = await asyncio.to_thread(ensure_browser_installed, False, False, True)
             if not success:
                 return False, msg
             self._was_installed_on_demand = True
@@ -303,20 +307,156 @@ class BrowserManager:
         except Exception as e:
             logger.debug(f"Route interception attach notice: {e}")
 
+    @staticmethod
+    def _pick_free_cdp_port(preferred: int = 19222) -> int:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", preferred))
+                return preferred
+        except OSError:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                return int(s.getsockname()[1])
+
+    @staticmethod
+    def _get_live_cdp_ws_url() -> Optional[str]:
+        state_path = PROFILE_DIR / "shitcode-cdp.json"
+        port: Optional[int] = None
+        try:
+            if state_path.exists():
+                meta = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(meta.get("port"), int):
+                    port = meta["port"]
+        except Exception:
+            port = None
+
+        if not port:
+            try:
+                active_port_file = PROFILE_DIR / "DevToolsActivePort"
+                if active_port_file.exists():
+                    first_line = active_port_file.read_text(encoding="utf-8").splitlines()[0].strip()
+                    if first_line.isdigit():
+                        port = int(first_line)
+            except Exception:
+                port = None
+
+        if not port:
+            return None
+
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.6)
+            conn.request("GET", "/json/version")
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="ignore")
+            status = resp.status
+            conn.close()
+            if status == 200:
+                info = json.loads(raw)
+                ws_url = info.get("webSocketDebuggerUrl")
+                if isinstance(ws_url, str) and ws_url.startswith("ws://"):
+                    return ws_url
+                return f"http://127.0.0.1:{port}"
+        except Exception:
+            pass
+
+        try:
+            if state_path.exists():
+                state_path.unlink()
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _write_cdp_state(port: int, headless: bool) -> None:
+        try:
+            PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+            state_path = PROFILE_DIR / "shitcode-cdp.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "port": port,
+                        "pid": os.getpid(),
+                        "headless": bool(headless),
+                        "owner": "cli",
+                        "startedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _clear_cdp_state_if_cli() -> None:
+        try:
+            state_path = PROFILE_DIR / "shitcode-cdp.json"
+            if state_path.exists():
+                meta = json.loads(state_path.read_text(encoding="utf-8"))
+                if meta.get("owner") == "cli" and meta.get("pid") == os.getpid():
+                    state_path.unlink()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _normalize_profile_window_placement(profile_dir: Path) -> None:
+        """Repair stale narrow/unmaximized window_placement in Default/Preferences from prior runs."""
+        try:
+            pref_path = profile_dir / "Default" / "Preferences"
+            if not pref_path.is_file():
+                return
+            prefs = json.loads(pref_path.read_text(encoding="utf-8"))
+            wp = prefs.get("browser", {}).get("window_placement")
+            if isinstance(wp, dict):
+                work_w = int(wp.get("work_area_right") or 0) - int(wp.get("work_area_left") or 0)
+                win_w = int(wp.get("right") or 0) - int(wp.get("left") or 0)
+                if not wp.get("maximized") or (work_w > 0 and win_w > 0 and win_w < work_w * 0.9):
+                    wp["maximized"] = True
+                    if work_w > 0:
+                        wp["left"] = int(wp.get("work_area_left") or 0)
+                        wp["top"] = int(wp.get("work_area_top") or 0)
+                        wp["right"] = int(wp.get("work_area_right") or 1920)
+                        wp["bottom"] = int(wp.get("work_area_bottom") or 1080)
+                    pref_path.write_text(json.dumps(prefs), encoding="utf-8")
+        except Exception:
+            pass
+
     async def _launch_browser(self, headless_preference: Optional[bool] = None) -> Tuple[Any, bool]:
-        """Launch Chromium browser context: always try headed first (bundled Chromium -> system Chrome/Edge),
-        and automatically fall back to headless only if headed fails or no display is available.
+        """Launch Chromium browser context: reuse an already-open CDP Chromium session first,
+        otherwise try headed (bundled Chromium -> system Chrome/Edge), falling back to headless only if needed.
         """
         gui_available = has_gui_display()
         prefer_headed = gui_available and (headless_preference is not True)
         last_error: Optional[Exception] = None
 
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(self._normalize_profile_window_placement, PROFILE_DIR)
+
+        # Reuse already-opened Chromium (launched by user from Desktop or by another session) via CDP
+        if headless_preference is not True:
+            cdp_endpoint = await asyncio.to_thread(self._get_live_cdp_ws_url)
+            if cdp_endpoint:
+                try:
+                    browser = await self._playwright.chromium.connect_over_cdp(
+                        cdp_endpoint,
+                        timeout=5000,
+                    )
+                    self._cdp_browser = browser
+                    self._attached_cdp = True
+                    ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
+                    logger.info(f"Attached to already-open Chromium session via CDP ({cdp_endpoint}).")
+                    return ctx, False
+                except Exception as cdp_err:
+                    logger.warning(f"Failed to attach to existing Chromium CDP ({cdp_endpoint}): {cdp_err}")
+                    self._cdp_browser = None
+                    self._attached_cdp = False
 
         async def _try_launch_driver(headless: bool, channel: Optional[str] = None) -> Any:
+            cdp_port = self._pick_free_cdp_port(19222)
             common_args = [
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
+                f"--remote-debugging-port={cdp_port}",
                 "--disable-extensions",
                 "--disable-background-networking",
                 "--disable-sync",
@@ -335,10 +475,10 @@ class BrowserManager:
                 kwargs: Dict[str, Any] = {
                     "user_data_dir": str(PROFILE_DIR),
                     "headless": False,
-                    "viewport": None,
+                    "no_viewport": True,
                     "ignore_default_args": ["--enable-automation"],
                     "args": common_args,
-                    "timeout": 15000,
+                    "timeout": 30000,
                 }
             else:
                 kwargs: Dict[str, Any] = {
@@ -346,7 +486,7 @@ class BrowserManager:
                     "headless": True,
                     "viewport": {"width": 1280, "height": 800},
                     "args": common_args,
-                    "timeout": 15000,
+                    "timeout": 30000,
                 }
 
             if channel:
@@ -364,6 +504,7 @@ class BrowserManager:
                     pass
 
             ctx = await self._playwright.chromium.launch_persistent_context(**kwargs)
+            self._write_cdp_state(cdp_port, headless=headless)
             if not headless:
                 try:
                     pages = ctx.pages
@@ -495,13 +636,26 @@ class BrowserManager:
 
         try:
             self._context, self._is_headless = await self._launch_browser(headless_preference=headless)
-            await self._setup_route_interception(self._context, fast_mode=fast_mode)
+            if not self._attached_cdp:
+                await self._setup_route_interception(self._context, fast_mode=fast_mode)
         except Exception as launch_err:
             await self._cleanup()
             return {"success": False, "error": f"Failed to launch browser: {launch_err}"}
 
         try:
-            if self._context.pages:
+            if self._attached_cdp:
+                blank_page = next(
+                    (
+                        p
+                        for p in self._context.pages
+                        if not p.is_closed()
+                        and (p.url in ("about:blank", "") or p.url.startswith("chrome://newtab"))
+                    ),
+                    None,
+                )
+                self._page = blank_page if blank_page is not None else await self._context.new_page()
+                await self._setup_route_interception(self._page, fast_mode=fast_mode)
+            elif self._context.pages:
                 self._page = self._context.pages[0]
             else:
                 self._page = await self._context.new_page()
@@ -1317,18 +1471,26 @@ class BrowserManager:
             return await self._cleanup()
 
     async def _cleanup(self) -> Dict[str, Any]:
-        """Internal cleanup closing pages, context, and Playwright driver."""
-        try:
-            if self._page and not self._page.is_closed():
-                await self._page.close()
-        except Exception as e:
-            logger.debug(f"Page close notice: {e}")
+        """Internal cleanup closing pages, context, and Playwright driver (without killing user-opened CDP browser)."""
+        if self._attached_cdp:
+            try:
+                if self._cdp_browser:
+                    await self._cdp_browser.close()
+            except Exception as e:
+                logger.debug(f"CDP browser disconnect notice: {e}")
+        else:
+            try:
+                if self._page and not self._page.is_closed():
+                    await self._page.close()
+            except Exception as e:
+                logger.debug(f"Page close notice: {e}")
 
-        try:
-            if self._context:
-                await self._context.close()
-        except Exception as e:
-            logger.debug(f"Context close error: {e}")
+            try:
+                if self._context:
+                    await self._context.close()
+            except Exception as e:
+                logger.debug(f"Context close error: {e}")
+            self._clear_cdp_state_if_cli()
 
         try:
             if self._playwright:
@@ -1342,6 +1504,8 @@ class BrowserManager:
         self._bg_tasks.clear()
         self._page = None
         self._context = None
+        self._cdp_browser = None
+        self._attached_cdp = False
         self._playwright = None
         self._console_logs.clear()
         self._network_requests.clear()

@@ -151,11 +151,6 @@ if [ "$CUR_REQ_HASH" != "$SAVED_REQ_HASH" ]; then
 fi
 
 if [ "$SETUP_ONLY" -eq 1 ]; then
-    if ! SC_SCRIPT_DIR="$SCRIPT_DIR" "$PY_BIN" -c "import os, sys; sys.path.insert(0, os.environ['SC_SCRIPT_DIR']); from core.browser_installer import is_browser_ready; sys.exit(0 if is_browser_ready() else 1)" >/dev/null 2>&1; then
-        echo "  [browser] Installing Chromium automation engine..."
-        "$PY_BIN" -m playwright install chromium chromium-headless-shell >>"$SETUP_LOG" 2>&1 || \
-            "$PY_BIN" -m playwright install chromium >>"$SETUP_LOG" 2>&1 || true
-    fi
     exit 0
 fi
 

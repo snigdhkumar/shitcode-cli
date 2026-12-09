@@ -138,6 +138,38 @@ Screen {
     display: block;
 }
 
+/* Persistent Background Browser Download Banner */
+#browser-dl-banner {
+    width: 1fr;
+    height: 1;
+    background: #17212b;
+    color: #6ab0f3;
+    border: none;
+    content-align: left middle;
+    text-align: left;
+    padding: 0 1;
+    display: none;
+}
+
+#browser-dl-banner:hover {
+    background: #1f2e3d;
+    color: #ffffff;
+}
+
+#browser-dl-banner.is-ready {
+    background: #1b241e;
+    color: #4cc38a;
+}
+
+#browser-dl-banner.is-error {
+    background: #2d1818;
+    color: #f17268;
+}
+
+#browser-dl-banner.visible {
+    display: block;
+}
+
 #sessions-list-scroll,
 #settings-scroll {
     max-height: 14;

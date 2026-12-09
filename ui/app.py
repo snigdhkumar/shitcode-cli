@@ -111,6 +111,8 @@ class ShitCodeTUI(App[None]):
         self._update_ready_version: Optional[str] = None
         self._auto_updating: bool = False
         self._restart_requested: bool = False
+        self._browser_dl_running: bool = False
+        self._browser_dl_error: Optional[str] = None
 
         self.state = ClientState(
             workspace_dir=str(Path(workspace_dir).resolve()),
@@ -134,6 +136,7 @@ class ShitCodeTUI(App[None]):
 
         yield Button(Text(""), id="update-banner")
         yield Button(Text(""), id="notice-banner")
+        yield Button(Text(""), id="browser-dl-banner")
 
         with Horizontal(id="body-split"):
             with Vertical(id="main-pane"):
@@ -175,6 +178,7 @@ class ShitCodeTUI(App[None]):
             )
 
         self.run_worker(self._load_remote_notice(), exclusive=False)
+        self.run_worker(self._ensure_browser_background(), exclusive=False)
 
         if not self._token:
             self.state.ws_status = "auth_error"
@@ -208,6 +212,11 @@ class ShitCodeTUI(App[None]):
     def on_unmount(self) -> None:
         self.state.is_running = False
         self._ui_bus.cancel_all_pending()
+        try:
+            from core.browser_installer import stop_active_browser_download
+            stop_active_browser_download()
+        except Exception:
+            pass
         if self.state.ws:
             try:
                 asyncio.create_task(self.state.ws.close())
@@ -800,6 +809,101 @@ class ShitCodeTUI(App[None]):
             level=log_lvl,
         )
 
+    def _update_browser_banner(self, text: str, status_cls: Optional[str] = None, visible: bool = True) -> None:
+        if not self.is_mounted:
+            return
+        try:
+            banner = self.query_one("#browser-dl-banner", Button)
+            banner.remove_class("is-ready", "is-error")
+            if status_cls:
+                banner.add_class(status_cls)
+            banner.label = Text(text)
+            if visible:
+                banner.add_class("visible")
+            else:
+                banner.remove_class("visible")
+        except Exception:
+            pass
+
+    async def _ensure_browser_background(self) -> None:
+        try:
+            from core.browser_installer import ensure_browser_installed, is_browser_ready
+        except Exception:
+            return
+
+        if await asyncio.to_thread(is_browser_ready):
+            return
+        if self._browser_dl_running or not self.is_mounted:
+            return
+
+        self._browser_dl_running = True
+        self._browser_dl_error = None
+        self._update_browser_banner(
+            "[*] ShitCode Browser: Downloading Chromium browser in background · 1% (click for details)"
+        )
+        try:
+            self.query_one(ActivityFeed).add_log(
+                "ShitCode Browser is downloading in the background — you can use the CLI normally.",
+                level="info",
+            )
+        except Exception:
+            pass
+
+        last_state = {"text": ""}
+
+        def _on_progress(stage_title: str, pct: int, _idx: int, _total: int) -> None:
+            if not self.is_mounted:
+                return
+            msg = f"[*] ShitCode Browser: {stage_title} · {pct}% (click for details)"
+            if msg == last_state["text"]:
+                return
+            last_state["text"] = msg
+            try:
+                self.call_from_thread(self._update_browser_banner, msg, None, True)
+            except Exception:
+                pass
+
+        try:
+            ok, res_msg = await asyncio.to_thread(
+                ensure_browser_installed,
+                False,
+                False,
+                True,
+                _on_progress,
+            )
+        except Exception as exc:
+            ok, res_msg = False, str(exc)
+        finally:
+            self._browser_dl_running = False
+
+        if not self.is_mounted:
+            return
+
+        if ok:
+            self._browser_dl_error = None
+            self._update_browser_banner(
+                "[✓] ShitCode Browser ready! (100%)",
+                status_cls="is-ready",
+                visible=True,
+            )
+            try:
+                self.query_one(ActivityFeed).add_log(
+                    "Background setup complete: ShitCode Browser is ready.",
+                    level="info",
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(3.5)
+            if self.is_mounted and not self._browser_dl_running:
+                self._update_browser_banner("", visible=False)
+        else:
+            self._browser_dl_error = res_msg
+            self._update_browser_banner(
+                "[!] ShitCode Browser download interrupted — click here to view or retry",
+                status_cls="is-error",
+                visible=True,
+            )
+
     def _restart_cli(self) -> None:
         self._restart_requested = True
         self.state.is_running = False
@@ -1038,3 +1142,9 @@ class ShitCodeTUI(App[None]):
                 self._active_notice = None
             banner = self.query_one("#notice-banner", Button)
             banner.remove_class("visible")
+        elif bid == "browser-dl-banner":
+            if self._browser_dl_error and not self._browser_dl_running:
+                self._update_browser_banner("", visible=False)
+                self.run_worker(self._ensure_browser_background(), exclusive=False)
+            else:
+                self._open_browser_modal()

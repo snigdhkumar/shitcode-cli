@@ -26,7 +26,7 @@ def _get_client_version() -> str:
             return str(json.loads(vfile.read_text(encoding="utf-8")).get("version") or "1.8.2")
     except Exception:
         pass
-    return "1.8.3"
+    return "1.8.4"
 
 
 def is_telemetry_enabled() -> bool:
